@@ -179,6 +179,7 @@ body.mx main{grid-template-columns:40px 1fr}
   <span class="conn" id="conn" title="实时连接"></span>
   <button class="icon ms" id="msBtn" aria-label="市场结构 HH/HL" title="市场结构 HH / HL / LH / LL（开/关）">HL</button>
   <button class="icon ms smc" id="smcBtn" aria-label="BOS / CHoCH / FVG" title="BOS → CHoCH → FVG 入场（开/关）">SMC</button>
+  <button class="icon ms smc" id="bosBtn" aria-label="BOS / CHoCH 成交量分布" title="BOS / CHoCH 出现时画出这段的成交量分布（开/关）">BOS</button>
   <button class="icon ms smc" id="pdhBtn" aria-label="前一天高低点 PDH/PDL" title="前一天高点 / 低点 PDH / PDL（UTC+8 分日，开/关）">PDH</button>
   <button class="icon ms smc" id="fvgBtn" aria-label="FVG 缺口" title="FVG 公平价值缺口（多 绿 / 空 红，开/关）">FVG</button>
   <button class="icon ms smc" id="lvBtn" aria-label="缩量竖线" title="小周期：成交量低于 MA20 的K线画红色竖线（开/关）">V&lt;MA</button>
@@ -288,6 +289,12 @@ body.mx main{grid-template-columns:40px 1fr}
       <div class="rowi"><label>最多等待成交（根）</label><span class="step"><button data-d="-1" data-f="smcExp">−</button><input id="c_smcExp" data-k="smcExp" type="number" min="3" max="200" step="1" inputmode="decimal"><button data-d="1" data-f="smcExp">+</button></span></div>
     </div>
     <div class="foot">只看收盘：顺势收盘越过最近摆动点 = BOS（影线不算）；逆势第一次收盘越过 = CHoCH，趋势翻转。CHoCH 之前那段趋势里至少有过一次 BOS，才在 CHoCH 这段位移里找最近一个还没被回补的 FVG：第一次回踩挂单入场，止损放在位移起点外加缓冲，TP1 平一半、TP2 平剩下（止损不移）。成交前收盘破止损、出现反向结构突破、或超过等待根数 → 失效。同一根K线同时碰到止损和止盈按止损算，成交那根只算止损。摆动点左右K线数和上面的 HH/HL 共用。图例里的统计只用当前已载入的K线、不含手续费，样本很小，只能参考，不是胜率保证。</div>
+    <div class="grp-t">BOS / CHoCH 成交量分布</div>
+    <div class="grp">
+      <div class="rowi"><label for="c_bosVp">显示标记和自动 VP</label><span class="sw"><input type="checkbox" id="c_bosVp" data-k="bosVp"><i></i></span></div>
+      <div class="rowi"><label>最近几段</label><span class="step"><button data-d="-1" data-f="bosVpN">−</button><input id="c_bosVpN" data-k="bosVpN" type="number" min="1" max="12" step="1" inputmode="numeric"><button data-d="1" data-f="bosVpN">+</button></span></div>
+    </div>
+    <div class="foot">顶栏「BOS」按钮是同一个开关。每次收盘突破都画一段固定范围成交量分布：多头从突破前最近的摆动低点到这根突破K线，空头从最近的摆动高点到这根突破K线。蓝色是 POC，虚线是价值区上沿 / 下沿，价值区 % 和分层数跟上面的每小时分布共用（默认 70%、24 层）。有 1 分钟数据时按每根 1 分钟K线的高低区间分摊成交额，和每小时 VP 同一个算法；更早的区间用当前周期的K线。摆动点左右K线数和 HH/HL 共用。只保留最近几段，避免把K线挡满。1 小时和右边所有周期都会画，新K线收盘后自动补上。关掉之后，原来的「BOS / CHoCH 线」仍按 SMC 开关显示，只是不再附带分布。</div>
     <div class="grp-t">K线收盘倒计时</div>
     <div class="grp">
       <div class="rowi"><label for="c_cd">在最新价下方显示</label><span class="sw"><input type="checkbox" id="c_cd" data-k="cd"><i></i></span></div>
@@ -380,6 +387,8 @@ const VPC=(function(){
       let brk=null;
       if(H&&b.c>H.p){ brk={k,dir:1,type:trend===-1?'CHoCH':'BOS',i:H.i,p:H.p,ts:b.ts,prevBos:bosN}; H=null; }
       else if(L&&b.c<L.p){ brk={k,dir:-1,type:trend===1?'CHoCH':'BOS',i:L.i,p:L.p,ts:b.ts,prevBos:bosN}; L=null; }
+      // 制造这次突破的那一腿：多头从突破前最近的已确认摆动低点起，空头从最近的摆动高点起，到这根突破K线。还没有反向摆动点时，退回被突破的那个摆动点。只用已经确认的摆动点，不偷看。
+      if(brk){ const want=brk.dir>0?'L':'H'; let leg=brk.i; for(const p of sw){ if(p.i>=k) break; if(p.i+N>k) continue; if(p.t===want) leg=p.i; } brk.leg=leg; }
       // 3) FVG：三根K线缺口，k 是第三根
       if(k>=2){ const a=bars[k-2], c=bars[k-1].c||b.o;
         if(a.h<b.l&&(b.l-a.h)/c*100>=o.fvgMin) { const f={a:k-2,k,dir:1,lo:a.h,hi:b.l,mit:null,fill:null}; fvgs.push(f); openF.push(f); }
@@ -423,8 +432,8 @@ const SYM='BTC-USDT-SWAP', API='https://www.okx.com/api/v5/', TZ=8*3600, ct=t=>t
 const SEC={'1m':60,'3m':180,'5m':300,'15m':900,'30m':1800,'1H':3600}, LTFS=['1m','3m','5m','15m','30m'];
 const TFN={'1m':'1 分钟','3m':'3 分钟','5m':'5 分钟','15m':'15 分钟','30m':'30 分钟'}, TFS={'1m':'1分','3m':'3分','5m':'5分','15m':'15分','30m':'30分'};
 const SPACING={'1m':4,'3m':6,'5m':9,'15m':14,'30m':22};
-const M1_CAP_DAYS=14, KEY='vp2_cfg', DEF={tf:'5m',vp:true,rows:24,va:70,vaLines:true,ma:true,maN:20,sync:true,cd:true,vt:true,vtSpark:false,vtThr:15,ms:true,msN:3,msLine:true,smc:true,smcBos:true,smcFvg:true,smcSet:true,smcMid:false,fvgMin:0.05,slBuf:0.05,tp1:1.5,tp2:2,smcExp:24,pdh:true,fvg:true,lv:true,liq:true,smcFont:14,max:null};
-const LIMS={rows:[8,80],va:[50,95],maN:[2,200],vtThr:[5,60],msN:[2,10],fvgMin:[0.01,1],slBuf:[0,0.5],tp1:[0.5,5],tp2:[0.5,10],smcExp:[3,200],smcFont:[9,24]};
+const M1_CAP_DAYS=14, KEY='vp2_cfg', DEF={tf:'5m',vp:true,rows:24,va:70,vaLines:true,ma:true,maN:20,sync:true,cd:true,vt:true,vtSpark:false,vtThr:15,ms:true,msN:3,msLine:true,smc:true,smcBos:true,smcFvg:true,smcSet:true,smcMid:false,fvgMin:0.05,slBuf:0.05,tp1:1.5,tp2:2,smcExp:24,pdh:true,fvg:true,lv:true,liq:true,smcFont:14,bosVp:true,bosVpN:3,max:null};
+const LIMS={rows:[8,80],va:[50,95],maN:[2,200],vtThr:[5,60],msN:[2,10],fvgMin:[0.01,1],slBuf:[0,0.5],tp1:[0.5,5],tp2:[0.5,10],smcExp:[3,200],smcFont:[9,24],bosVpN:[1,12]};
 const DEC={fvgMin:2,slBuf:2,tp1:1,tp2:1}, rnd=(k,v)=>{ const f=10**(DEC[k]||0); return Math.round(v*f)/f; };
 const FONT='-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue","PingFang SC",system-ui,sans-serif';
 const p2=n=>String(n).padStart(2,'0');
@@ -436,7 +445,7 @@ const hourOf=t=>Math.floor(t/3600)*3600;
 
 // ---------- 设置 ----------
 function loadCfg(){ let c={}; try{ c=JSON.parse(localStorage.getItem(KEY)||'{}')||{}; }catch(e){} c=Object.assign({},DEF,c); if(!LTFS.includes(c.tf)) c.tf=DEF.tf;
-  for(const k in LIMS){ const v=+c[k]; c[k]=rnd(k,Math.min(LIMS[k][1],Math.max(LIMS[k][0],isFinite(v)&&c[k]!==null&&c[k]!==''?v:DEF[k]))); } for(const k of ['vp','vaLines','ma','sync','cd','vt','vtSpark','ms','msLine','smc','smcBos','smcFvg','smcSet','smcMid','pdh','fvg','lv','liq']) c[k]=!!c[k]; if(!['h1','ltf'].includes(c.max)) c.max=null; return c; }
+  for(const k in LIMS){ const v=+c[k]; c[k]=rnd(k,Math.min(LIMS[k][1],Math.max(LIMS[k][0],isFinite(v)&&c[k]!==null&&c[k]!==''?v:DEF[k]))); } for(const k of ['vp','vaLines','ma','sync','cd','vt','vtSpark','ms','msLine','smc','smcBos','smcFvg','smcSet','smcMid','pdh','fvg','lv','liq','bosVp']) c[k]=!!c[k]; if(!['h1','ltf'].includes(c.max)) c.max=null; return c; }
 let CFG=loadCfg(), CFGV=1; const saveCfg=()=>{ try{ localStorage.setItem(KEY,JSON.stringify(CFG)); }catch(e){} };
 
 // ---------- OKX REST（限流 8 次/秒） ----------
@@ -554,9 +563,9 @@ function bars(x,w,p,x0,maxLen,alpha){ const Y=v=>w.cs.priceToCoordinate(v), vp=T
 function hline(x,y,x0,x1,col,wid,dash){ if(y==null) return; x.strokeStyle=col; x.lineWidth=wid; x.setLineDash(dash||[]); x.beginPath(); x.moveTo(x0,Math.round(y)+0.5); x.lineTo(x1,Math.round(y)+0.5); x.stroke(); x.setLineDash([]); }
 function draw(w){ const W0=w.body.clientWidth, H0=w.body.clientHeight, ts=w.chart.timeScale(), vr=ts.getVisibleLogicalRange(), bs=w.bars;
   const ref=bs.length?bs[bs.length-1].c:1, sp=ts.options().barSpacing;
-  const sig=[W0,H0,vr?vr.from.toFixed(2)+','+vr.to.toFixed(2):'',w.cs.priceToCoordinate(ref),w.cs.priceToCoordinate(ref*1.01),sp,w.ver,DV(),CFGV,T.dark,Math.floor(NOW()/60),w.sync?w.sync.i+':'+w.sync.ts:'-',WH&&WH.ver,WH&&WH.bars.length,CFG.pdh,CFG.liq?1:0,LQ?LQ.ver:0,LQ?LQ.conn:''].join('|');
+  const sig=[W0,H0,vr?vr.from.toFixed(2)+','+vr.to.toFixed(2):'',w.cs.priceToCoordinate(ref),w.cs.priceToCoordinate(ref*1.01),sp,w.ver,DV(),CFGV,T.dark,Math.floor(NOW()/60),w.sync?w.sync.i+':'+w.sync.ts:'-',WH&&WH.ver,WH&&WH.bars.length,CFG.pdh,CFG.liq?1:0,LQ?LQ.ver:0,LQ?LQ.conn:'',CFG.bosVp?1:0,CFG.bosVpN,CFG.msN].join('|');
   if(sig===w.sig) return; w.sig=sig;
-  const u=fit(w.cvU,W0,H0), o=fit(w.cvO,W0,H0); w.drawn=0; w.vtN=0; w.vtL=0; w.msN=0; w.smN={b:0,f:0,s:0}; PILLS=[]; if(!vr||!bs.length) return;
+  const u=fit(w.cvU,W0,H0), o=fit(w.cvO,W0,H0); w.drawn=0; w.vtN=0; w.vtL=0; w.msN=0; w.smN={b:0,f:0,s:0}; w.bosN=0; PILLS=[]; if(!vr||!bs.length) return;
   const pw=ts.width(), ph=H0-ts.height(); for(const x of [u,o]){ x.save(); x.beginPath(); x.rect(0,0,pw,ph); x.clip(); }
   const a=Math.max(0,Math.floor(vr.from)), z=Math.min(bs.length-1,Math.ceil(vr.to)), Y=v=>w.cs.priceToCoordinate(v), vpc=T.vp;
   if(w.key==='h'){ // 1 小时：每根K线自己的分布
@@ -585,6 +594,7 @@ function draw(w){ const W0=w.body.clientWidth, H0=w.body.clientHeight, ts=w.char
       u.fillStyle=T.accA(T.dark?.12:.08); u.fillRect(x0,0,x1-x0,ph); arrow(o,xa,ph-3,hh(w.sync.H)); w.syncX=xa; } }
   if(w.key!=='h'&&CFG.lv) lvDraw(w,u,a,z,pw,ph); else w.lvN=0;
   if(CFG.fvg) fvgDraw(w,u,a,z,Y,pw); else { w.fvgN=0; w.fvgOpen=0; }
+  if(CFG.bosVp) bosVpDraw(w,u,o,a,z,Y,pw,ph);
   if(CFG.smc) smcDraw(w,u,o,a,z,Y,pw,ph);
   if(CFG.ms) msDraw(w,o,a,z,Y,pw,ph);
   pdhDraw(w,o,Y,pw,ph);
@@ -632,12 +642,40 @@ function fvgDraw(w,u,a,z,Y,pw){ w.fvgN=0; w.fvgOpen=0; const R=smcGet(w); if(!R)
     if(e==null){ u.strokeStyle=hexA2(col,f.mit==null?.45:.25); u.lineWidth=1; u.strokeRect(Math.round(x1-sp/2)+.5,Math.round(top)+.5,Math.max(1,Math.round(wd)),Math.max(1,Math.round(h)));
       const fsF=CFG.smcFont||14; if(h>=fsF*.7&&wd>fsF*3){ u.font='700 '+fsF+'px '+FONT; u.textAlign='right'; u.textBaseline='middle'; u.fillStyle=hexA2(col,.85); u.fillText('FVG',Math.min(pw,x2)-4,top+h/2); u.textBaseline='alphabetic'; u.textAlign='left'; } }
     w.fvgN++; } }
+// 最近几段 BOS / CHoCH。对象身份和 smcGet 的缓存一致，用来避免和 SMC 的突破线画两遍。
+function bosEvents(w){ const R=smcGet(w); if(!R) return []; const n=Math.max(1,CFG.bosVpN|0); return R.breaks.slice(Math.max(0,R.breaks.length-n)); }
+function bosCover(w){ return new Set(bosEvents(w)); }
+// 这一腿的分布：优先用 1 分钟（和每小时 VP 同一个 profile）；1 分钟还没盖住起点时先用本周期 K 线，并往前补 1 分钟。
+function bosProf(w,b){ const bs=w.bars, S=SEC[w.tf], t0=bs[b.leg].ts, t1=bs[b.k].ts+S, src=DS(); let slice=null;
+  if(src.length&&src[0].ts<=t0){ const i=VPC.lowerIdx(src,t0), j=VPC.lowerIdx(src,t1); if(j>i) slice=src.slice(i,j); }
+  if(!RP.on&&M1.bars.length&&t0<M1.bars[0].ts&&!M1.end) loadM1Until(t0);
+  if(!slice||!slice.length) slice=bs.slice(b.leg,b.k+1);
+  return VPC.profile(slice,CFG.rows,CFG.va); }
+function bosProfiles(w){ const ev=bosEvents(w), src=DS(), key=[w.smK,CFG.bosVpN,CFG.rows,CFG.va,DV(),src.length?src[0].ts:0,src.length].join('|');
+  if(w.bvK===key&&w.bv) return w.bv; w.bvK=key; w.bv=ev.map(b=>({b,p:bosProf(w,b)})); return w.bv; }
+function bosVpLeg(w){ if(!CFG.bosVp) return ''; const ev=bosProfiles(w); if(!ev.length) return ''; const x=ev[ev.length-1], b=x.b, p=x.p;
+  return `<div>结构 <b class="${b.dir>0?'up':'dn'}">${b.type} ${b.dir>0?'多':'空'}</b>${p?` · POC <b class="acc">${fmtP(p.pocP)}</b> · VAH <b>${fmtP(p.vah)}</b> · VAL <b>${fmtP(p.val)}</b>`:''} · 最近 ${ev.length} 段</div>`; }
+function bosVpDraw(w,u,o,a0,z,Y,pw){ const ev=bosProfiles(w); w.bosN=0; if(!ev.length) return; const ts=w.chart.timeScale(), X=i=>ts.logicalToCoordinate(i), sp=Math.max(1,(X(1)??1)-(X(0)??0));
+  const halo=T.dark?'rgba(0,0,0,.75)':'rgba(255,255,255,.88)', newest=ev[ev.length-1];
+  o.font='700 11px '+FONT; o.textBaseline='alphabetic'; o.lineJoin='round'; o.textAlign='center';
+  for(const {b,p} of ev){ if(b.k<a0-1||b.leg>z+1) continue; const xLeg=X(b.leg), xBr=X(b.k), yLv=Y(b.p); if(xLeg==null||xBr==null) continue;
+    const x0=Math.min(xLeg,xBr)-sp/2, x1=Math.max(xLeg,xBr)+sp/2, bw=Math.max(1,x1-x0), col=b.dir>0?T.up:T.dn, ch=b.type==='CHoCH', hot=b===newest.b;
+    o.save(); o.globalAlpha=hot?1:.5;
+    if(p){ const maxW=bw<72?bw*0.9:Math.min(bw*0.4,128); bars(o,w,p,x1-maxW,maxW,[.18,.40,.78]);
+      hline(o,Y(p.pocP),x0,x1,T.accent,1.5);
+      if(CFG.vaLines){ hline(o,Y(p.vah),x0,x1,T.valine,1,[4,3]); hline(o,Y(p.val),x0,x1,T.valine,1,[4,3]); }
+      const yTop=Y(p.hi), yBot=Y(p.lo); if(yTop!=null&&yBot!=null){ o.save(); o.strokeStyle=col; o.globalAlpha=.45; o.lineWidth=1; o.setLineDash([2,3]); o.beginPath(); o.moveTo(Math.round(x0)+.5,yTop); o.lineTo(Math.round(x0)+.5,yBot); o.stroke(); o.restore(); }
+      if(hot){ const yy=Y(p.pocP); if(yy!=null){ o.save(); o.font='600 10px '+FONT; o.textAlign='left'; o.fillStyle=T.accent; o.fillText('POC '+fmtP(p.pocP),Math.min(x1+4,pw-72),yy-2); o.restore(); } } }
+    if(yLv!=null){ const xs=X(b.i); if(xs!=null){ o.save(); o.strokeStyle=col; o.globalAlpha=(ch?.95:.8)*(hot?1:.7); o.lineWidth=ch?1.5:1; o.setLineDash(ch?[5,3]:[3,3]); o.beginPath(); o.moveTo(xs,Math.round(yLv)+.5); o.lineTo(xBr,Math.round(yLv)+.5); o.stroke(); o.restore();
+      const ty=b.dir>0?yLv-5:yLv+13; o.lineWidth=3; o.strokeStyle=halo; o.strokeText(b.type,(xs+xBr)/2,ty); o.fillStyle=col; o.fillText(b.type,(xs+xBr)/2,ty); } }
+    o.restore(); w.bosN++; }
+  o.textAlign='left'; }
 function smcDraw(w,u,o,a,z,Y,pw,ph){ const EN=T.dark?'#ff9f0a':'#ff9500', R=smcGet(w); w.smN={b:0,f:0,s:0}; if(!R) return; const ts=w.chart.timeScale(), X=i=>ts.logicalToCoordinate(i), last=R.n-1;
   const sp=Math.max(1,(X(1)??1)-(X(0)??0)), halo=T.dark?'rgba(0,0,0,.75)':'rgba(255,255,255,.88)';
   const fs=CFG.smcFont||14, dy=Math.round(fs*.42), dy2=Math.round(fs*1.05), lw=Math.max(2.5,fs*.22), minL=Math.max(40,fs*3.2);
   const txt=(t,x,y,col,al)=>{ o.textAlign=al||'center'; o.lineWidth=lw; o.strokeStyle=halo; o.strokeText(t,x,y); o.fillStyle=col; o.fillText(t,x,y); };
   o.font='700 '+fs+'px '+FONT; o.lineJoin='round';
-  if(CFG.smcBos){ for(const b of R.breaks){ if(b.k<a-1||b.i>z+1) continue; const x1=X(b.i), x2=X(b.k), y=Y(b.p); if(x1==null||x2==null||y==null) continue; const col=b.dir>0?T.up:T.dn, ch=b.type==='CHoCH';
+  if(CFG.smcBos){ const cover=CFG.bosVp?bosCover(w):null; for(const b of R.breaks){ if(cover&&cover.has(b)) continue; if(b.k<a-1||b.i>z+1) continue; const x1=X(b.i), x2=X(b.k), y=Y(b.p); if(x1==null||x2==null||y==null) continue; const col=b.dir>0?T.up:T.dn, ch=b.type==='CHoCH';
       o.save(); o.strokeStyle=col; o.globalAlpha=ch?.95:.75; o.lineWidth=ch?1.5:1; o.setLineDash(ch?[5,3]:[3,3]); o.beginPath(); o.moveTo(x1,Math.round(y)+.5); o.lineTo(x2,Math.round(y)+.5); o.stroke(); o.restore();
       txt(b.type,(x1+x2)/2,b.dir>0?y-dy:y+dy2,col); w.smN.b++; } }
   if(CFG.smcSet){ for(const S of R.setups){ const end=S.exitK!=null?S.exitK:S.st==='wait'?Math.min(S.k+CFG.smcExp,last+CFG.smcExp):last+2; if(end<a-1||S.k>z+1) continue;
@@ -672,7 +710,7 @@ function legend(w){ w.lgDirty=false; const bs=w.bars; if(!bs.length){ w.lg.textC
   const lp=CFG.liq?liqPhrase(liqAt(w,i)):'';
   w.lg.innerHTML=`<div><span class="t">${tStr(b.ts)}</span>开 <b>${fmtP(b.o)}</b> 高 <b>${fmtP(b.h)}</b> 低 <b>${fmtP(b.l)}</b> 收 <b class="${cls}">${fmtP(b.c)}</b></div>`+
     `<div>量 <b>${fmtV(b.v)}</b>${m!=null?` · MA${CFG.maN} <b class="acc">${fmtV(m)}</b>`:''}</div>`+
-    (CFG.vt?vtLeg(trend(H)):'')+smcLeg(w)+(p?`<div>${hh(H)}–${hh(H+3600)} · POC <b class="acc">${fmtP(p.pocP)}</b> · VAH <b>${fmtP(p.vah)}</b> · VAL <b>${fmtP(p.val)}</b></div>`:'')+
+    (CFG.vt?vtLeg(trend(H)):'')+bosVpLeg(w)+smcLeg(w)+(p?`<div>${hh(H)}–${hh(H+3600)} · POC <b class="acc">${fmtP(p.pocP)}</b> · VAH <b>${fmtP(p.vah)}</b> · VAL <b>${fmtP(p.val)}</b></div>`:'')+
     (lp?`<div>${lp}</div>`:''); }
 function vtLeg(t){ if(!t||t.dir==null) return t&&t.live?`<div>量能 · 进行中（${t.n}/12 段完成，至少需要 2 段）</div>`:''; const c=t.dir===1?'up':t.dir===-1?'dn':'';
   const sl=t.slope==null?'':` · 斜率 <b>${t.slope>=0?'+':''}${t.slope.toFixed(1)}%/5分</b>`;
@@ -780,8 +818,9 @@ function setTf(tf){ if(!LTFS.includes(tf)||tf===CFG.tf) return; const old=CFG.tf
   WL.bars=[]; render(WL); WL.chart.timeScale().applyOptions({barSpacing:SPACING[tf]}); if(RP.on){ WL.gen++; if(!RP.loading) rpRender(WL,true); rpUi(); return Promise.resolve(true); } return loadWin(WL).catch(e=>status('载入失败：'+e.message)); }
 function segUi(){ $('w2t').textContent=TFN[CFG.tf]; for(const b of $('tfSeg').children) b.classList.toggle('on',b.dataset.tf===CFG.tf); }
 function cfgUi(){ for(const el of document.querySelectorAll('[data-k]')){ const k=el.dataset.k; if(el.type==='checkbox') el.checked=!!CFG[k]; else el.value=CFG[k]; } }
-function applyCfg(k){ saveCfg(); if(k==='vtThr'){ CFGV++; TC.clear(); } if(k==='vt') for(const w of WS) w.chart.applyOptions(chartOpts(w.key)); if(k==='rows'||k==='va'||k==='vp'||k==='vaLines'){ CFGV++; PC.clear(); if(k==='vp'&&CFG.vp) ensure(); } if(k==='ms') msUi(); if(k==='smc') smcUi(); if(k==='pdh') pdhUi(); if(k==='fvg') fvgUi(); if(k==='lv') lvUi(); if(k==='liq') liqUi(); if(k==='sync'&&!CFG.sync){ clearSync(WH); clearSync(WL); } if(k==='ma'||k==='maN') for(const w of WS) setMa(w); for(const w of WS){ w.sig=''; w.lgDirty=true; } }
+function applyCfg(k){ saveCfg(); if(k==='vtThr'){ CFGV++; TC.clear(); } if(k==='vt') for(const w of WS) w.chart.applyOptions(chartOpts(w.key)); if(k==='rows'||k==='va'||k==='vp'||k==='vaLines'){ CFGV++; PC.clear(); if(k==='vp'&&CFG.vp) ensure(); } if(k==='ms') msUi(); if(k==='smc') smcUi(); if(k==='bosVp') bosUi(); if(k==='pdh') pdhUi(); if(k==='fvg') fvgUi(); if(k==='lv') lvUi(); if(k==='liq') liqUi(); if(k==='sync'&&!CFG.sync){ clearSync(WH); clearSync(WL); } if(k==='ma'||k==='maN') for(const w of WS) setMa(w); for(const w of WS){ w.sig=''; w.bvK=''; w.lgDirty=true; } }
 function smcUi(){ const b=$('smcBtn'); if(b){ b.classList.toggle('on',CFG.smc); b.setAttribute('aria-pressed',CFG.smc); } }
+function bosUi(){ const b=$('bosBtn'); if(b){ b.classList.toggle('on',CFG.bosVp); b.setAttribute('aria-pressed',CFG.bosVp?'true':'false'); } }
 function fvgUi(){ const b=$('fvgBtn'); if(b){ b.classList.toggle('on',CFG.fvg); b.setAttribute('aria-pressed',CFG.fvg); } }
 function pdhUi(){ const b=$('pdhBtn'); if(b){ b.classList.toggle('on',CFG.pdh); b.setAttribute('aria-pressed',CFG.pdh); } }
 function msUi(){ const b=$('msBtn'); if(b){ b.classList.toggle('on',CFG.ms); b.setAttribute('aria-pressed',CFG.ms); } }
@@ -789,10 +828,10 @@ function setNum(k,v){ const [lo,hi]=LIMS[k]; v=rnd(k,Math.min(hi,Math.max(lo,+v)
 function initUi(){ $('tfSeg').innerHTML=LTFS.map(t=>`<button data-tf="${t}">${TFS[t]}</button>`).join(''); $('tfSeg').onclick=e=>{ const b=e.target.closest('button'); if(b) setTf(b.dataset.tf); }; segUi(); cfgUi();
   const open=v=>$('scrim').classList.toggle('open',v); $('setBtn').onclick=()=>open(true); $('setDone').onclick=()=>open(false); $('scrim').onclick=e=>{ if(e.target.id==='scrim') open(false); };
   addEventListener('keydown',e=>{ if(e.key==='Escape'){ open(false); if(RP.sel) rpSelect(false); } if(!RP.on||/INPUT|TEXTAREA|SELECT/.test((e.target.tagName||''))) return; if(e.key===' '){ e.preventDefault(); rpToggle(); } else if(e.key==='ArrowRight'){ e.preventDefault(); rpPause(); rpStep(); } });
-  rpInitUi(); $('msBtn').onclick=()=>{ CFG.ms=!CFG.ms; cfgUi(); applyCfg('ms'); }; msUi(); $('smcBtn').onclick=()=>{ CFG.smc=!CFG.smc; cfgUi(); applyCfg('smc'); }; smcUi(); $('pdhBtn').onclick=()=>{ CFG.pdh=!CFG.pdh; cfgUi(); applyCfg('pdh'); }; pdhUi(); $('fvgBtn').onclick=()=>{ CFG.fvg=!CFG.fvg; cfgUi(); applyCfg('fvg'); }; fvgUi(); $('lvBtn').onclick=()=>{ CFG.lv=!CFG.lv; cfgUi(); applyCfg('lv'); }; lvUi(); $('liqBtn').onclick=()=>{ CFG.liq=!CFG.liq; cfgUi(); applyCfg('liq'); }; liqUi();
+  rpInitUi(); $('msBtn').onclick=()=>{ CFG.ms=!CFG.ms; cfgUi(); applyCfg('ms'); }; msUi(); $('smcBtn').onclick=()=>{ CFG.smc=!CFG.smc; cfgUi(); applyCfg('smc'); }; smcUi(); $('bosBtn').onclick=()=>{ CFG.bosVp=!CFG.bosVp; cfgUi(); applyCfg('bosVp'); }; bosUi(); $('pdhBtn').onclick=()=>{ CFG.pdh=!CFG.pdh; cfgUi(); applyCfg('pdh'); }; pdhUi(); $('fvgBtn').onclick=()=>{ CFG.fvg=!CFG.fvg; cfgUi(); applyCfg('fvg'); }; fvgUi(); $('lvBtn').onclick=()=>{ CFG.lv=!CFG.lv; cfgUi(); applyCfg('lv'); }; lvUi(); $('liqBtn').onclick=()=>{ CFG.liq=!CFG.liq; cfgUi(); applyCfg('liq'); }; liqUi();
   for(const el of document.querySelectorAll('[data-k]')) el.addEventListener('change',()=>{ const k=el.dataset.k; if(el.type==='checkbox'){ CFG[k]=el.checked; applyCfg(k); } else setNum(k,el.value); });
   for(const b of document.querySelectorAll('[data-f]')) b.onclick=()=>setNum(b.dataset.f,CFG[b.dataset.f]+(+b.dataset.d));
-  $('reset').onclick=()=>{ const tf=CFG.tf; CFG=Object.assign({},DEF,{tf}); cfgUi(); CFGV++; PC.clear(); TC.clear(); applyCfg('maN'); applyCfg('vt'); msUi(); smcUi(); pdhUi(); fvgUi(); lvUi(); liqUi(); maxUi(); };
+  $('reset').onclick=()=>{ const tf=CFG.tf; CFG=Object.assign({},DEF,{tf}); cfgUi(); CFGV++; PC.clear(); TC.clear(); applyCfg('maN'); applyCfg('vt'); msUi(); smcUi(); bosUi(); pdhUi(); fvgUi(); lvUi(); liqUi(); maxUi(); };
   maxInit();
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change',applyTheme); }
 // 窗口放大 / 还原：CFG.max = null | 'h1' | 'ltf'；隐藏的窗口照常更新数据和提醒
@@ -1180,7 +1219,7 @@ async function boot(){
   try{ const [m]=await Promise.all([latest('1m',300),loadWin(WH),loadWin(WL)]); M1.bars=merge(m,M1.bars); M1.ver++; if(M1.bars.length) price(M1.bars[M1.bars.length-1].c); }
   catch(e){ status('载入失败：'+e.message); console.warn(e); }
   READY=true; connect(); status(''); ensure(); }
-window.__vp={TC,trend,RP,get PR(){return PR;},rpStart,rpExit,rpStep,onBar,alTick,alFire,get AL(){return AL;},AS,get ALL(){return ALL;},drLevel,get WH(){return WH;},get WL(){return WL;},M1,PC,prof,get CFG(){return CFG;},pdhGet,VPC,setTf,get READY(){return READY;},get ws(){return ws;},smcGet,DR,tToX,xToT,drDel,setTool,drUndo,drRedo,hs,evPt,drById,frvpProf,frvpRange,LIQ:LIQAPI,get LQ(){return LQ;},liqIngest,liqSave:liqSaveNow,get liqSock(){return liqSock;},get liqReady(){return liqReady;},liqPhrase,liqAt};
+window.__vp={TC,trend,RP,get PR(){return PR;},rpStart,rpExit,rpStep,onBar,alTick,alFire,get AL(){return AL;},AS,get ALL(){return ALL;},drLevel,get WH(){return WH;},get WL(){return WL;},M1,PC,prof,get CFG(){return CFG;},pdhGet,VPC,setTf,get READY(){return READY;},get ws(){return ws;},smcGet,bosProfiles,bosEvents,DR,tToX,xToT,drDel,setTool,drUndo,drRedo,hs,evPt,drById,frvpProf,frvpRange,LIQ:LIQAPI,get LQ(){return LQ;},liqIngest,liqSave:liqSaveNow,get liqSock(){return liqSock;},get liqReady(){return liqReady;},liqPhrase,liqAt};
 boot();
 
 </script>
