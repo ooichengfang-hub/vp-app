@@ -18,6 +18,9 @@
   --amber: #b86e00;
   --amber-bg: rgba(255, 159, 10, .16);
   --flash: rgba(255, 196, 64, .42);
+  --vp-poc: #0071e3;
+  --vp-va: #3c3c43;
+  --vp-rgb: 88, 88, 96;
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
@@ -43,6 +46,9 @@
     --best-ask: rgba(255, 77, 87, .16);
     --best-bid: rgba(32, 201, 151, .16);
     --beam: #9aefff;
+    --vp-poc: #0a84ff;
+    --vp-va: #d2d2da;
+    --vp-rgb: 168, 168, 176;
     --beam-glow: rgba(154, 239, 255, .7);
     --amber: #ffc14d;
     --amber-bg: rgba(255, 193, 77, .14);
@@ -283,6 +289,9 @@ button { background: none; border: 0; cursor: pointer; }
   border: 2px solid transparent;
 }
 .drawbar .swatch[aria-pressed="true"] { border-color: var(--text); }
+.vp-rows { display: inline-flex; align-items: center; gap: 2px; }
+.vp-rows button { min-width: 28px; padding: 0 6px; }
+.vp-rows span { min-width: 34px; text-align: center; font-size: 12px; color: var(--sub); font-variant-numeric: tabular-nums; }
 .chart-wrap { position: relative; flex: 1; min-height: 160px; }
 #chart { position: absolute; inset: 0; }
 .draw-layer {

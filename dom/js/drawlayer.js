@@ -18,8 +18,7 @@
     hline: ['水平线', '水平线，价格标在右侧坐标'],
     hray: ['射线', '水平射线，从一点向右'],
     trend: ['趋势', '趋势线，点两次或按住拖一条'],
-    rect: ['矩形', '矩形区间，点两次或按住拖'],
-    fib: ['斐波', '斐波那契回撤，先点起点再点终点']
+    vp: ['固定VP', '固定范围成交量分布：拖一段 K 线，画出 POC、VAH、VAL']
   };
 
   function attach(opts) {
@@ -37,6 +36,8 @@
     let color = Lib.COLORS[0];
     let magnet = false;
     let extend = false;
+    let vpRows = 24;
+    let rowsText = null;
     let selected = null;
     let draft = null;
     let session = null;
@@ -99,9 +100,11 @@
     function load() {
       let raw = null;
       try { raw = JSON.parse(localStorage.getItem(Lib.STORAGE_KEY) || 'null'); } catch (e) { raw = null; }
+      const incoming = Array.isArray(raw) ? raw.length : 0;
       const list = Lib.restore(raw);
       drawings.splice(0, drawings.length);
       for (let i = 0; i < list.length; i++) drawings.push(list[i]);
+      if (incoming !== drawings.length) save();
     }
     function syncPriceLines() {
       const keep = new Set();
@@ -150,6 +153,10 @@
       for (let i = 0; i < list.length; i++) {
         const d = list[i];
         if (!d) continue;
+        if (d.type === 'vp') {
+          paintVp(d, map, box, d.id === selected || d.preview);
+          continue;
+        }
         if (d.type === 'hline' && !d.preview) {
           if (d.id === selected) paintHandles(d, map, box);
           continue;
@@ -172,19 +179,58 @@
         a: draft.a,
         b: Lib.pointsNeeded(draft.type) === 2 ? b : null,
         extend: draft.type === 'trend' && extend,
+        rows: Lib.clampRows(vpRows),
         preview: true
       };
+    }
+    function snapTime(time) {
+      const bars = getBars();
+      const barHit = Lib.nearestBar(bars, time);
+      if (!barHit) return time;
+      const step = Lib.barStep(bars);
+      if (Math.abs(barHit.time - time) <= step / 2) return barHit.time;
+      return time;
+    }
+    function profileFor(d) {
+      if (!d || d.type !== 'vp' || !d.b) return null;
+      const bars = getBars();
+      const t0 = Math.min(d.a.time, d.b.time);
+      const t1 = Math.max(d.a.time, d.b.time);
+      const rows = Lib.clampRows(d.rows);
+      let n = 0;
+      let last = null;
+      for (let i = 0; i < bars.length; i++) {
+        const b = bars[i];
+        if (!b || b.time < t0 || b.time > t1) continue;
+        n++;
+        last = b;
+      }
+      const key = [t0, t1, rows, n, last ? last.time : 0, last ? last.volume : 0, last ? last.high : 0, last ? last.low : 0, last ? last.close : 0].join('|');
+      if (d._key === key) return d._prof;
+      d._key = key;
+      d._prof = Lib.fixedProfile(bars, t0, t1, rows);
+      return d._prof;
+    }
+    function profilesNow() {
+      const out = {};
+      for (let i = 0; i < drawings.length; i++) {
+        if (drawings[i].type === 'vp') out[drawings[i].id] = profileFor(drawings[i]);
+      }
+      return out;
+    }
+    function cssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
     }
     function paint(d, map, box, active) {
       const geom = Lib.screenGeom(d, map, box.w, box.h);
       ctx.save();
       ctx.lineWidth = active ? 2 : 1.4;
       ctx.strokeStyle = d.color;
-      ctx.fillStyle = hexAlpha(d.color, d.type === 'fib' ? '22' : '33');
+      ctx.fillStyle = hexAlpha(d.color, '33');
       ctx.setLineDash(d.preview ? [5, 4] : []);
       for (let i = 0; i < geom.fills.length; i++) {
         const f = geom.fills[i];
-        ctx.globalAlpha = d.type === 'fib' ? 0.18 : 0.22;
+        ctx.globalAlpha = 0.22;
         ctx.fillRect(f.x, f.y, f.w, f.h);
       }
       ctx.globalAlpha = 1;
@@ -205,6 +251,97 @@
       }
       if (active) paintHandleDots(geom, d.color);
       ctx.restore();
+    }
+    function paintVp(d, map, box, active) {
+      const other = d.b || d.a;
+      const xa = map.x(d.a.time);
+      const xb = map.x(other.time);
+      if (xa == null || xb == null) return;
+      const left = Math.min(xa, xb);
+      const right = Math.max(xa, xb);
+      const span = Math.max(8, right - left);
+      const prof = d.preview ? Lib.fixedProfile(getBars(), d.a.time, other.time, d.rows) : profileFor(d);
+      const poc = cssVar('--vp-poc') || '#0071e3';
+      const va = cssVar('--vp-va') || '#3c3c43';
+      const rgb = cssVar('--vp-rgb') || '88, 88, 96';
+      ctx.save();
+      ctx.lineJoin = 'round';
+      if (!prof) {
+        const ya = map.y(d.a.price);
+        const yb = map.y(other.price);
+        const top = ya == null || yb == null ? 24 : Math.min(ya, yb);
+        const height = ya == null || yb == null ? 36 : Math.max(18, Math.abs(yb - ya));
+        ctx.strokeStyle = poc;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(left + 0.5, top, span, height);
+        ctx.setLineDash([]);
+        ctx.fillStyle = cssVar('--sub') || '#6e6e73';
+        ctx.font = '12px -apple-system, "PingFang SC", sans-serif';
+        ctx.textBaseline = 'top';
+        ctx.fillText('这段没有K线', left + 6, top + 4);
+      } else {
+        for (let k = 0; k < prof.rows; k++) {
+          const v = prof.vol[k];
+          if (!(v > 0)) continue;
+          const y1 = map.y(prof.lo + (k + 1) * prof.st);
+          const y0 = map.y(prof.lo + k * prof.st);
+          if (y1 == null || y0 == null) continue;
+          const top = Math.min(y0, y1);
+          const full = Math.abs(y0 - y1);
+          const gap = full > 3 ? 1 : 0;
+          const hh = Math.max(1, full - gap);
+          const bw = Math.max(1, span * v / prof.max);
+          const inVa = k >= prof.a && k <= prof.z;
+          ctx.fillStyle = k === prof.poc ? hexAlpha(poc, 'bf') : ('rgba(' + rgb + ',' + (inVa ? '0.45' : '0.2') + ')');
+          ctx.fillRect(left, top + gap * 0.5, bw, hh);
+        }
+        function across(price, dashed, stroke, width) {
+          const y = map.y(price);
+          if (y == null) return null;
+          ctx.save();
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = width;
+          ctx.setLineDash(dashed ? [4, 3] : []);
+          ctx.beginPath();
+          ctx.moveTo(left, y);
+          ctx.lineTo(right, y);
+          ctx.stroke();
+          ctx.restore();
+          return y;
+        }
+        const yPoc = across(prof.pocP, false, poc, 2);
+        const yVah = across(prof.vah, true, va, 1);
+        const yVal = across(prof.val, true, va, 1);
+        ctx.font = '600 10px -apple-system, "PingFang SC", sans-serif';
+        ctx.textBaseline = 'bottom';
+        ctx.textAlign = 'left';
+        const lx = Math.min(right + 4, box.w - 86);
+        function tag(text, y, fill) {
+          if (y == null) return;
+          ctx.fillStyle = fill;
+          ctx.fillText(text, lx, y - 1);
+        }
+        tag('POC ' + prof.pocP.toFixed(1), yPoc, poc);
+        tag('VAH ' + prof.vah.toFixed(1), yVah, va);
+        tag('VAL ' + prof.val.toFixed(1), yVal, va);
+        if (active) {
+          const yHi = map.y(prof.hi);
+          const yLo = map.y(prof.lo);
+          if (yHi != null && yLo != null) paintDots([{ x: left, y: (yHi + yLo) / 2 }, { x: right, y: (yHi + yLo) / 2 }], poc);
+        }
+      }
+      ctx.restore();
+    }
+    function paintDots(points, stroke) {
+      for (let i = 0; i < points.length; i++) {
+        ctx.beginPath();
+        ctx.arc(points[i].x, points[i].y, 5, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = stroke;
+        ctx.stroke();
+      }
     }
     function paintHandles(d, map, box) {
       const geom = Lib.screenGeom(d, map, box.w, box.h);
@@ -282,7 +419,13 @@
       render();
     }
     function commit(a, b) {
-      const drawing = Lib.createDrawing(tool, color, a, b, extend);
+      let A = a;
+      let B = b;
+      if (tool === 'vp' && A && B) {
+        A = { time: snapTime(A.time), price: A.price };
+        B = { time: snapTime(B.time), price: B.price };
+      }
+      const drawing = Lib.createDrawing(tool, color, A, B, extend, vpRows);
       if (!drawing) return;
       drawings.push(drawing);
       selected = drawing.id;
@@ -296,7 +439,7 @@
       const pt = readPoint(p.x, p.y);
       if (tool === 'select') {
         const map = mapOf();
-        const hit = Lib.hitTest(drawings, p.x, p.y, map, host.clientWidth, host.clientHeight, 8);
+        const hit = Lib.hitTest(drawings, p.x, p.y, map, host.clientWidth, host.clientHeight, 8, profilesNow());
         selected = hit ? hit.id : null;
         drag = null;
         if (hit && pt) {
@@ -320,6 +463,21 @@
       const pt = readPoint(p.x, p.y);
       if (drag && pt) {
         const origin = drag.origin;
+        const cur0 = find(drag.id);
+        if (cur0 && cur0.type === 'vp') {
+          if (drag.part === 'body') {
+            const moved = Lib.translate(origin, pt.time - drag.start.time, 0);
+            cur0.a = moved.a;
+            cur0.b = moved.b;
+          } else {
+            const moved = Lib.setPoint(origin, drag.part, { time: snapTime(pt.time), price: origin[drag.part].price });
+            cur0.a = moved.a;
+            cur0.b = moved.b;
+          }
+          cur0._key = '';
+          render();
+          return;
+        }
         if (drag.part === 'body') {
           const moved = Lib.translate(origin, pt.time - drag.start.time, pt.price - drag.start.price);
           const cur = find(drag.id);
@@ -346,6 +504,12 @@
     function onUp(e) {
       if (tool === 'pointer') return;
       if (drag) {
+        const cur = find(drag.id);
+        if (cur && cur.type === 'vp') {
+          cur.a = { time: snapTime(cur.a.time), price: cur.a.price };
+          if (cur.b) cur.b = { time: snapTime(cur.b.time), price: cur.b.price };
+          cur._key = '';
+        }
         drag = null;
         save();
         render();
@@ -363,7 +527,7 @@
         return;
       }
       if (!draft) return;
-      if (moved && draft.a && pt && Lib.createDrawing(tool, color, draft.a, pt, extend)) {
+      if (moved && draft.a && pt && Lib.createDrawing(tool, color, draft.a, pt, extend, vpRows)) {
         commit(draft.a, pt);
         draft = null;
         return;
@@ -373,7 +537,7 @@
         render();
         return;
       }
-      if (Lib.createDrawing(tool, color, draft.a, pt, extend)) commit(draft.a, pt);
+      if (Lib.createDrawing(tool, color, draft.a, pt, extend, vpRows)) commit(draft.a, pt);
       draft = null;
     }
     function buildBar() {
@@ -393,6 +557,36 @@
       const ext = toggle('延伸', '趋势线向两端延伸', function (on) { extend = on; if (selected) { const d = find(selected); if (d && d.type === 'trend') { d.extend = on; save(); render(); } } });
       bar.appendChild(mag);
       bar.appendChild(ext);
+      const rowsBox = document.createElement('span');
+      rowsBox.className = 'vp-rows';
+      const dec = document.createElement('button');
+      dec.type = 'button';
+      dec.textContent = '−';
+      dec.title = '减少成交量分布的层数';
+      const inc = document.createElement('button');
+      inc.type = 'button';
+      inc.textContent = '+';
+      inc.title = '增加成交量分布的层数';
+      rowsText = document.createElement('span');
+      rowsText.textContent = vpRows + '层';
+      rowsText.title = '固定 VP 的价格分层，默认 24，和主图成交量分布一样';
+      function nudge(delta) {
+        vpRows = Lib.clampRows(vpRows + delta);
+        rowsText.textContent = vpRows + '层';
+        if (!selected) return;
+        const d = find(selected);
+        if (!d || d.type !== 'vp') return;
+        d.rows = vpRows;
+        d._key = '';
+        save();
+        render();
+      }
+      dec.addEventListener('click', function () { nudge(-4); });
+      inc.addEventListener('click', function () { nudge(4); });
+      rowsBox.appendChild(dec);
+      rowsBox.appendChild(rowsText);
+      rowsBox.appendChild(inc);
+      bar.appendChild(rowsBox);
       Lib.COLORS.forEach(function (c, i) {
         const btn = document.createElement('button');
         btn.type = 'button';

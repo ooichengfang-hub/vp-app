@@ -8,16 +8,21 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (typeof root !== 'undefined') root.DOM_DRAWINGS = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
-  const TOOLS = ['pointer', 'select', 'hline', 'hray', 'trend', 'rect', 'fib'];
+  const TOOLS = ['pointer', 'select', 'hline', 'hray', 'trend', 'vp'];
   const COLORS = ['#f5c451', '#4da3ff', '#ff5d67', '#2ee59d', '#c084fc'];
-  const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
   const STORAGE_KEY = 'dom-drawings-v1';
 
   function pointsNeeded(type) {
     return type === 'hline' || type === 'hray' ? 1 : 2;
   }
   function isType(type) {
-    return type === 'hline' || type === 'hray' || type === 'trend' || type === 'rect' || type === 'fib';
+    return type === 'hline' || type === 'hray' || type === 'trend' || type === 'vp';
+  }
+  function clampRows(n) {
+    if (n == null || n === '') return 24;
+    const r = Number(n);
+    if (!Number.isFinite(r)) return 24;
+    return Math.max(8, Math.min(80, Math.round(r)));
   }
   function point(raw) {
     if (!raw) return null;
@@ -39,29 +44,33 @@
       color: color,
       a: a,
       b: pointsNeeded(raw.type) === 2 ? b : null,
-      extend: raw.extend === true
+      extend: raw.extend === true && raw.type === 'trend',
+      rows: raw.type === 'vp' ? clampRows(raw.rows) : 24
     };
   }
-  function distinct(a, b) {
+  function distinct(a, b, type) {
     if (!a || !b) return false;
+    if (type === 'vp') return Number.isFinite(a.time) && Number.isFinite(b.time);
     return Math.abs(a.time - b.time) >= 1 || Math.abs(a.price - b.price) >= 0.05;
   }
-  function createDrawing(type, color, a, b, extend) {
+  function createDrawing(type, color, a, b, extend, rows) {
     const drawing = normalize({
       id: 'd' + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36),
       type: type,
       color: color,
       a: a,
       b: b || null,
-      extend: extend === true && type === 'trend'
+      extend: extend === true && type === 'trend',
+      rows: rows
     });
     if (!drawing) return null;
-    if (drawing.b && !distinct(drawing.a, drawing.b)) return null;
+    if (drawing.b && !distinct(drawing.a, drawing.b, drawing.type)) return null;
     return drawing;
   }
   function clone(d) {
     return {
       id: d.id, type: d.type, color: d.color, extend: d.extend === true,
+      rows: d.type === 'vp' ? clampRows(d.rows) : 24,
       a: { time: d.a.time, price: d.a.price },
       b: d.b ? { time: d.b.time, price: d.b.price } : null
     };
@@ -81,14 +90,6 @@
     if (which === 'b' && next.b) next.b = p;
     else next.a = p;
     return next;
-  }
-  function fibPrices(a, b) {
-    const out = [];
-    for (let i = 0; i < FIB_LEVELS.length; i++) {
-      const level = FIB_LEVELS[i];
-      out.push({ level: level, price: b.price + (a.price - b.price) * level });
-    }
-    return out;
   }
   function barStep(bars) {
     if (!bars || bars.length < 2) return 60;
@@ -205,49 +206,137 @@
       handles.push({ x: A.x, y: A.y, which: 'a' }, { x: B.x, y: B.y, which: 'b' });
       return { lines: lines, handles: handles, fills: fills, labels: labels };
     }
-    if (drawing.type === 'rect') {
-      const x1 = Math.min(A.x, B.x);
-      const x2 = Math.max(A.x, B.x);
-      const y1 = Math.min(A.y, B.y);
-      const y2 = Math.max(A.y, B.y);
-      fills.push({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
-      lines.push({ x1: x1, y1: y1, x2: x2, y2: y1 });
-      lines.push({ x1: x2, y1: y1, x2: x2, y2: y2 });
-      lines.push({ x1: x2, y1: y2, x2: x1, y2: y2 });
-      lines.push({ x1: x1, y1: y2, x2: x1, y2: y1 });
-      handles.push({ x: A.x, y: A.y, which: 'a' }, { x: B.x, y: B.y, which: 'b' });
-      return { lines: lines, handles: handles, fills: fills, labels: labels };
-    }
-    const levels = fibPrices(drawing.a, drawing.b);
-    const left = drawing.extend ? 0 : Math.min(A.x, B.x);
-    const right = drawing.extend ? w : Math.max(A.x, B.x);
-    for (let i = 0; i < levels.length; i++) {
-      const y = map.y(levels[i].price);
-      if (y == null) continue;
-      lines.push({ x1: left, y1: y, x2: right, y2: y });
-      labels.push({
-        x: Math.min(right + 4, w - 86),
-        y: y,
-        text: levels[i].level.toFixed(3).replace(/0+$/, '').replace(/\.$/, '') + '  ' + levels[i].price.toFixed(1)
-      });
-      if (i > 0) {
-        const y0 = map.y(levels[i - 1].price);
-        if (y0 != null) fills.push({ x: left, y: Math.min(y0, y), w: Math.max(0, right - left), h: Math.abs(y - y0) });
-      }
-    }
-    handles.push({ x: A.x, y: A.y, which: 'a' }, { x: B.x, y: B.y, which: 'b' });
     return { lines: lines, handles: handles, fills: fills, labels: labels };
   }
-  function hitOne(drawing, px, py, map, width, height, threshold) {
+  // 与首页 VPC.profile 同一套：每根 K 线的成交量按高低区间均匀分到各层。
+  function vpProfile(bars, rows, vaPct) {
+    rows = Math.max(2, rows | 0);
+    if (!bars || !bars.length) return null;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      if (b.l < lo) lo = b.l;
+      if (b.h > hi) hi = b.h;
+    }
+    if (!(hi > lo)) hi = lo + Math.max(Math.abs(lo) * 1e-6, 1e-9);
+    const st = (hi - lo) / rows;
+    const vol = new Float64Array(rows);
+    const up = new Float64Array(rows);
+    let tot = 0;
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      const v = +b.v;
+      if (!(v > 0)) continue;
+      tot += v;
+      const bull = b.c >= b.o;
+      if (!(b.h > b.l)) {
+        const k = Math.min(rows - 1, Math.max(0, Math.floor((b.l - lo) / st)));
+        vol[k] += v;
+        if (bull) up[k] += v;
+        continue;
+      }
+      const k0 = Math.max(0, Math.floor((b.l - lo) / st));
+      const k1 = Math.min(rows - 1, Math.ceil((b.h - lo) / st) - 1);
+      const span = b.h - b.l;
+      for (let k = k0; k <= k1; k++) {
+        const a = Math.max(b.l, lo + k * st);
+        const z = Math.min(b.h, lo + (k + 1) * st);
+        if (z > a) {
+          const x = v * (z - a) / span;
+          vol[k] += x;
+          if (bull) up[k] += x;
+        }
+      }
+    }
+    if (!(tot > 0)) return null;
+    let poc = 0;
+    let max = -1;
+    const mid = (rows - 1) / 2;
+    for (let k = 0; k < rows; k++) {
+      const v = vol[k];
+      if (v > max + 1e-9 * tot || (Math.abs(v - max) <= 1e-9 * tot && Math.abs(k - mid) < Math.abs(poc - mid))) {
+        if (v > max) max = v;
+        poc = k;
+      }
+    }
+    max = vol[poc];
+    let a = poc;
+    let z = poc;
+    let acc = vol[poc];
+    const need = tot * (vaPct || 70) / 100;
+    while (acc < need - 1e-9 * tot) {
+      const dn = a > 0 ? vol[a - 1] : -1;
+      const upv = z < rows - 1 ? vol[z + 1] : -1;
+      if (dn < 0 && upv < 0) break;
+      if (upv >= dn) { z++; acc += vol[z]; }
+      else { a--; acc += vol[a]; }
+    }
+    return {
+      lo: lo, hi: hi, st: st, rows: rows, vol: vol, up: up, tot: tot, max: max,
+      poc: poc, a: a, z: z, va: acc / tot,
+      pocP: lo + (poc + 0.5) * st, vah: lo + (z + 1) * st, val: lo + a * st, n: bars.length
+    };
+  }
+  function fixedProfile(bars, t0, t1, rows) {
+    if (!bars || !bars.length || !Number.isFinite(t0) || !Number.isFinite(t1)) return null;
+    const loT = Math.min(t0, t1);
+    const hiT = Math.max(t0, t1);
+    const slice = [];
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      if (!b || !Number.isFinite(b.time) || b.time < loT || b.time > hiT) continue;
+      const low = Number(b.low != null ? b.low : b.l);
+      const high = Number(b.high != null ? b.high : b.h);
+      const open = Number(b.open != null ? b.open : b.o);
+      const close = Number(b.close != null ? b.close : b.c);
+      const vol = Number(b.volume != null ? b.volume : b.v);
+      if (!Number.isFinite(low) || !Number.isFinite(high) || !(vol > 0)) continue;
+      slice.push({ l: low, h: high, o: open, c: close, v: vol });
+    }
+    if (!slice.length) return null;
+    return vpProfile(slice, clampRows(rows), 70);
+  }
+  function vpHit(drawing, px, py, map, profile, threshold) {
+    const th = threshold > 0 ? threshold : 8;
+    const xa = map.x(drawing.a.time);
+    const xb = map.x(drawing.b.time);
+    if (xa == null || xb == null) return null;
+    const left = Math.min(xa, xb);
+    const right = Math.max(xa, xb);
+    const leftPart = drawing.a.time <= drawing.b.time ? 'a' : 'b';
+    const rightPart = leftPart === 'a' ? 'b' : 'a';
+    let top = null;
+    let bot = null;
+    if (profile) {
+      const yHi = map.y(profile.hi);
+      const yLo = map.y(profile.lo);
+      if (yHi == null || yLo == null) return null;
+      top = Math.min(yHi, yLo);
+      bot = Math.max(yHi, yLo);
+    } else {
+      const ya = map.y(drawing.a.price);
+      const yb = map.y(drawing.b.price);
+      if (ya == null || yb == null) return null;
+      top = Math.min(ya, yb);
+      bot = Math.max(ya, yb);
+      if (bot - top < 12) { top -= 6; bot += 6; }
+    }
+    const mid = (top + bot) / 2;
+    const dl = Math.hypot(px - left, py - mid);
+    const dr = Math.hypot(px - right, py - mid);
+    if (dl <= th + 4) return { part: leftPart, dist: dl };
+    if (dr <= th + 4) return { part: rightPart, dist: dr };
+    if (px >= left - th && px <= right + th && py >= top - th && py <= bot + th) return { part: 'body', dist: 0 };
+    return null;
+  }
+  function hitOne(drawing, px, py, map, width, height, threshold, profile) {
+    if (drawing.type === 'vp') return vpHit(drawing, px, py, map, profile, threshold);
     const th = threshold > 0 ? threshold : 8;
     const geom = screenGeom(drawing, map, width, height);
     for (let i = 0; i < geom.handles.length; i++) {
       const hnd = geom.handles[i];
       if (Math.hypot(px - hnd.x, py - hnd.y) <= th + 3) return { part: hnd.which, dist: Math.hypot(px - hnd.x, py - hnd.y) };
-    }
-    if (drawing.type === 'rect' && geom.fills.length) {
-      const f = geom.fills[0];
-      if (px >= f.x && px <= f.x + f.w && py >= f.y && py <= f.y + f.h) return { part: 'body', dist: 0 };
     }
     if (drawing.type === 'hline') {
       const y = map.y(drawing.a.price);
@@ -268,9 +357,10 @@
     }
     return best;
   }
-  function hitTest(drawings, px, py, map, width, height, threshold) {
+  function hitTest(drawings, px, py, map, width, height, threshold, profiles) {
+    profiles = profiles || {};
     for (let i = drawings.length - 1; i >= 0; i--) {
-      const hit = hitOne(drawings[i], px, py, map, width, height, threshold);
+      const hit = hitOne(drawings[i], px, py, map, width, height, threshold, profiles[drawings[i].id]);
       if (hit) return { id: drawings[i].id, part: hit.part, dist: hit.dist };
     }
     return null;
@@ -292,15 +382,16 @@
   return {
     TOOLS: TOOLS,
     COLORS: COLORS,
-    FIB_LEVELS: FIB_LEVELS,
     STORAGE_KEY: STORAGE_KEY,
     pointsNeeded: pointsNeeded,
+    clampRows: clampRows,
     normalize: normalize,
     createDrawing: createDrawing,
     clone: clone,
     translate: translate,
     setPoint: setPoint,
-    fibPrices: fibPrices,
+    vpProfile: vpProfile,
+    fixedProfile: fixedProfile,
     barStep: barStep,
     timeToLogical: timeToLogical,
     logicalToTime: logicalToTime,

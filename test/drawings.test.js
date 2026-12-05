@@ -1,21 +1,49 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const D = require('../dom/js/drawings.js');
+
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const start = html.indexOf('const VPC=');
+const end = html.indexOf("if(typeof module!=='undefined')", start);
+const ctx = { module: { exports: {} } };
+vm.runInNewContext(html.slice(start, end) + 'module.exports=VPC;', ctx);
+const VPC = ctx.module.exports;
 
 const map = {
   x: function (t) { return t; },
   y: function (p) { return p; }
 };
 
-test('fibonacci prices sit between the two anchors', () => {
-  const levels = D.fibPrices({ time: 0, price: 100 }, { time: 10, price: 80 });
-  assert.equal(levels[0].price, 80);
-  assert.equal(levels[levels.length - 1].price, 100);
-  const mid = levels.find((row) => row.level === 0.5);
-  assert.equal(mid.price, 90);
-  const r618 = levels.find((row) => row.level === 0.618);
-  assert.ok(Math.abs(r618.price - (80 + 20 * 0.618)) < 1e-9);
+test('fixed-range profile matches the main page VPC.profile and marks a 70% value area', () => {
+  const candles = [
+    { time: 100, open: 10, high: 12, low: 9, close: 11, volume: 10 },
+    { time: 160, open: 11, high: 18, low: 11, close: 17, volume: 50 },
+    { time: 220, open: 17, high: 19, low: 14, close: 15, volume: 8 },
+    { time: 280, open: 15, high: 16, low: 13, close: 14, volume: 4 }
+  ];
+  const ours = D.fixedProfile(candles, 100, 220, 12);
+  const vpcBars = candles.filter((b) => b.time >= 100 && b.time <= 220).map((b) => ({ l: b.low, h: b.high, o: b.open, c: b.close, v: b.volume }));
+  const main = VPC.profile(vpcBars, 12, 70);
+  assert.ok(ours && main);
+  assert.equal(ours.n, 3);
+  assert.equal(ours.poc, main.poc);
+  assert.equal(ours.a, main.a);
+  assert.equal(ours.z, main.z);
+  assert.equal(ours.pocP, main.pocP);
+  assert.equal(ours.vah, main.vah);
+  assert.equal(ours.val, main.val);
+  assert.ok(ours.va + 1e-9 >= 0.7);
+  assert.ok(ours.poc >= ours.a && ours.poc <= ours.z);
+  assert.ok(ours.pocP >= ours.val - 1e-6 && ours.pocP <= ours.vah + 1e-6);
+  for (let i = 0; i < ours.rows; i++) assert.ok(Math.abs(ours.vol[i] - main.vol[i]) < 1e-9);
+  assert.equal(D.fixedProfile(candles, 1000, 2000, 24), null);
+  assert.equal(D.clampRows(4), 8);
+  assert.equal(D.clampRows(200), 80);
+  assert.equal(D.clampRows(null), 24);
 });
 
 test('magnet snaps to the nearest open high low or close', () => {
@@ -39,10 +67,13 @@ test('drawings stay on their time and price when moved, and bad rows are dropped
   const h = D.createDrawing('hline', '#ff5d67', { time: 3, price: 50 }, null, false);
   assert.equal(h.b, null);
   assert.equal(D.createDrawing('trend', '#fff', { time: 1, price: 1 }, { time: 1, price: 1 }, false), null);
-  const restored = D.restore([h, { type: 'nope' }, { type: 'rect', a: { time: 1, price: 2 } }, moved]);
+  const oldFib = { id: 'old', type: 'fib', color: '#f5c451', a: { time: 1, price: 2 }, b: { time: 3, price: 4 } };
+  const oldRect = { id: 'box', type: 'rect', color: '#f5c451', a: { time: 1, price: 2 }, b: { time: 3, price: 4 } };
+  const restored = D.restore([h, { type: 'nope' }, oldRect, oldFib, moved]);
   assert.equal(restored.length, 2);
   assert.equal(restored[0].type, 'hline');
   assert.equal(restored[1].extend, true);
+  assert.equal(D.restore([oldFib, oldRect]).length, 0);
   assert.equal(D.STORAGE_KEY, 'dom-drawings-v1');
 });
 
@@ -65,13 +96,19 @@ test('hit testing picks handles, horizontal prices, and the inside of a rectangl
   assert.equal(D.hitTest([hline], 80, 70, map, 200, 100, 8), null);
   const handle = D.hitTest([hline], 20, 50, map, 200, 100, 8);
   assert.equal(handle.part, 'a');
-  const rect = D.createDrawing('rect', '#2ee59d', { time: 10, price: 10 }, { time: 40, price: 30 }, false);
-  assert.equal(D.hitTest([rect], 25, 20, map, 200, 100, 8).part, 'body');
-  assert.equal(D.hitTest([rect], 10, 10, map, 200, 100, 8).part, 'a');
   const ray = D.createDrawing('hray', '#4da3ff', { time: 30, price: 40 }, null, false);
   assert.equal(D.hitTest([ray], 90, 41, map, 200, 100, 8).part, 'body');
   assert.equal(D.hitTest([ray], 10, 40, map, 200, 100, 8), null);
-  const fib = D.createDrawing('fib', '#c084fc', { time: 0, price: 100 }, { time: 50, price: 80 }, false);
-  const hit = D.hitTest([fib], 20, 90, map, 200, 120, 8);
-  assert.equal(hit.part, 'body');
+  const vp = D.createDrawing('vp', '#f5c451', { time: 100, price: 10 }, { time: 220, price: 12 }, false, 12);
+  const candles = [
+    { time: 100, open: 10, high: 12, low: 9, close: 11, volume: 10 },
+    { time: 160, open: 11, high: 18, low: 11, close: 17, volume: 50 },
+    { time: 220, open: 17, high: 19, low: 14, close: 15, volume: 8 }
+  ];
+  const prof = D.fixedProfile(candles, vp.a.time, vp.b.time, vp.rows);
+  const inside = D.hitTest([vp], 150, (prof.lo + prof.hi) / 2, map, 400, 40, 8, { [vp.id]: prof });
+  assert.equal(inside.part, 'body');
+  assert.equal(D.TOOLS.indexOf('rect'), -1);
+  assert.equal(D.TOOLS.indexOf('fib'), -1);
+  assert.ok(D.TOOLS.indexOf('vp') >= 0);
 });
