@@ -548,21 +548,21 @@
     const key = [sum.buyN, sum.buyQty.toFixed(3), sum.sellN, sum.sellQty.toFixed(3), stuck.text, stuck.sub].join('|');
     if (key !== state.hudKey) {
       state.hudKey = key;
-      const hud = $('hud');
-      hud.replaceChildren();
-      hud.appendChild(el('div', 'k', '近 30 秒'));
+      const body = $('hud-body');
+      body.replaceChildren();
       const buy = el('div', 'row buy');
       buy.appendChild(el('span', '', '主动买'));
       buy.appendChild(el('b', '', sum.buyN + ' 笔  ' + sum.buyQty.toFixed(3)));
       const sell = el('div', 'row sell');
       sell.appendChild(el('span', '', '主动卖'));
       sell.appendChild(el('b', '', sum.sellN + ' 笔  ' + sum.sellQty.toFixed(3)));
-      hud.appendChild(buy);
-      hud.appendChild(sell);
+      body.appendChild(buy);
+      body.appendChild(sell);
       if (stuck.stuck) {
-        hud.appendChild(el('div', 'stuck', stuck.text));
-        if (stuck.sub) hud.appendChild(el('div', 'sub', stuck.sub));
+        body.appendChild(el('div', 'stuck', stuck.text));
+        if (stuck.sub) body.appendChild(el('div', 'sub', stuck.sub));
       }
+      settleHud();
     }
     if (now - state.liveAt > 2000) {
       state.liveAt = now;
@@ -856,9 +856,131 @@
     try { draw(); }
     catch (e) { window.__domError = String(e && e.stack || e); }
   }
+  const HUD_POS_KEY = 'dom-hud-pos-v1';
+  function hudPad() {
+    function n(name) {
+      const v = parseFloat(cssVar(name));
+      return Number.isFinite(v) ? v : 0;
+    }
+    return { l: 8 + n('--safe-l'), t: 8 + n('--safe-t'), r: 8 + n('--safe-r'), b: 8 + n('--safe-b') };
+  }
+  function clampHud(left, top) {
+    const rect = $('hud').getBoundingClientRect();
+    return B.clampBox(left, top, rect.width, rect.height, window.innerWidth, window.innerHeight, hudPad());
+  }
+  function readHudPos() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(HUD_POS_KEY) || 'null');
+      if (!raw || !Number.isFinite(+raw.l) || !Number.isFinite(+raw.t)) return null;
+      return { l: +raw.l, t: +raw.t };
+    } catch (e) { return null; }
+  }
+  function writeHudPos(pos) {
+    try {
+      if (!pos) localStorage.removeItem(HUD_POS_KEY);
+      else localStorage.setItem(HUD_POS_KEY, JSON.stringify({ l: Math.round(pos.l), t: Math.round(pos.t) }));
+    } catch (e) {}
+  }
+  function placeHud(pos) {
+    const hud = $('hud');
+    if (!pos) {
+      hud.classList.remove('placed');
+      hud.style.left = '';
+      hud.style.top = '';
+      return null;
+    }
+    const next = clampHud(pos.l, pos.t);
+    hud.classList.add('placed');
+    hud.style.left = next.l + 'px';
+    hud.style.top = next.t + 'px';
+    return next;
+  }
+  function resetHud() {
+    writeHudPos(null);
+    placeHud(null);
+  }
+  function settleHud() {
+    const hud = $('hud');
+    if (!hud.classList.contains('placed')) return;
+    const rect = hud.getBoundingClientRect();
+    const next = clampHud(rect.left, rect.top);
+    hud.style.left = next.l + 'px';
+    hud.style.top = next.t + 'px';
+    writeHudPos(next);
+  }
+  function bindHudDrag() {
+    const handle = $('hud-handle');
+    const reset = $('hud-reset');
+    let drag = null;
+    let lastTap = 0;
+    reset.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+    reset.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      resetHud();
+    });
+    handle.addEventListener('pointerdown', function (e) {
+      if (e.button != null && e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest('#hud-reset')) return;
+      const rect = $('hud').getBoundingClientRect();
+      drag = {
+        id: e.pointerId,
+        dx: e.clientX - rect.left,
+        dy: e.clientY - rect.top,
+        x: e.clientX,
+        y: e.clientY,
+        moved: false
+      };
+      try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    handle.addEventListener('pointermove', function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 6) drag.moved = true;
+      if (!drag.moved) return;
+      const hud = $('hud');
+      hud.classList.add('dragging');
+      const next = clampHud(e.clientX - drag.dx, e.clientY - drag.dy);
+      hud.classList.add('placed');
+      hud.style.left = next.l + 'px';
+      hud.style.top = next.t + 'px';
+      if (e.cancelable) e.preventDefault();
+    });
+    function endDrag(e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      const moved = drag.moved;
+      drag = null;
+      $('hud').classList.remove('dragging');
+      try { handle.releasePointerCapture(e.pointerId); } catch (err) {}
+      if (moved) {
+        const rect = $('hud').getBoundingClientRect();
+        writeHudPos(clampHud(rect.left, rect.top));
+        return;
+      }
+      const now = Date.now();
+      if (now - lastTap < 320) {
+        lastTap = 0;
+        resetHud();
+      } else lastTap = now;
+    }
+    handle.addEventListener('pointerup', endDrag);
+    handle.addEventListener('pointercancel', function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      const moved = drag.moved;
+      drag = null;
+      $('hud').classList.remove('dragging');
+      if (!moved) return;
+      const rect = $('hud').getBoundingClientRect();
+      writeHudPos(clampHud(rect.left, rect.top));
+    });
+    window.addEventListener('resize', settleHud);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', settleHud);
+    const saved = readHudPos();
+    if (saved) placeHud(saved);
+  }
   function boot() {
     loadPrefs();
     paintControls();
+    bindHudDrag();
     const note = document.querySelector('.brand span');
     if (note) note.title = '快照 GET https://fapi.binance.com/fapi/v1/depth · 深度 wss://fstream.binance.com/public/ws/btcusdt@depth@100ms · 成交和 K 线在 /market';
     ensureChart();

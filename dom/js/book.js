@@ -55,6 +55,23 @@
     const n = Math.max(1, attempt | 0);
     return Math.min(15000, 500 * Math.pow(2, Math.min(n - 1, 5)));
   }
+  function clampBox(left, top, width, height, viewW, viewH, margin) {
+    const m = margin && typeof margin === 'object' ? margin : { l: margin || 0, t: margin || 0, r: margin || 0, b: margin || 0 };
+    const ml = Number(m.l) || 0;
+    const mt = Number(m.t) || 0;
+    const mr = Number(m.r) || 0;
+    const mb = Number(m.b) || 0;
+    const w = Math.max(0, Number(width) || 0);
+    const h = Math.max(0, Number(height) || 0);
+    const vw = Number(viewW) || 0;
+    const vh = Number(viewH) || 0;
+    const maxL = Math.max(ml, vw - w - mr);
+    const maxT = Math.max(mt, vh - h - mb);
+    return {
+      l: Math.min(maxL, Math.max(ml, Number(left) || 0)),
+      t: Math.min(maxT, Math.max(mt, Number(top) || 0))
+    };
+  }
   function rowsEachSide(height) {
     const h = Number(height) || 0;
     if (h >= 1200) return 40;
@@ -699,7 +716,7 @@
     SEEN_LOOKBACK_MS: SEEN_LOOKBACK_MS, MIN_LEVEL: MIN_LEVEL, MIN_AGG: MIN_AGG,
     depthRestUrl: depthRestUrl, klineRestUrl: klineRestUrl, depthWsUrl: depthWsUrl,
     partialWsUrl: partialWsUrl, tradeWsUrl: tradeWsUrl, klineWsUrl: klineWsUrl,
-    backoffMs: backoffMs, rowsEachSide: rowsEachSide, matchGroup: matchGroup, matchInterval: matchInterval,
+    backoffMs: backoffMs, rowsEachSide: rowsEachSide, clampBox: clampBox, matchGroup: matchGroup, matchInterval: matchInterval,
     toTick: toTick, fmtTick: fmtTick, tickToPrice: tickToPrice, fmtQty: fmtQty, groupTicks: groupTicks,
     bidBucket: bidBucket, askBucket: askBucket,
     createBook: createBook, parseDepthMessage: parseDepthMessage, pushDepth: pushDepth,
