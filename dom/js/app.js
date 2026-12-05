@@ -401,6 +401,16 @@
       state.chart = chart;
       state.candle = candle;
       state.volume = volume;
+      if (window.DOM_DRAW && $('draw-layer') && $('drawbar')) {
+        state.drawLayer = window.DOM_DRAW.attach({
+          chart: chart,
+          series: candle,
+          host: $('chart-wrap') || node,
+          canvas: $('draw-layer'),
+          bar: $('drawbar'),
+          getBars: function () { return state.bars; }
+        });
+      }
     } catch (e) {
       window.__domError = String(e && e.stack || e);
       node.appendChild(el('p', '', 'K 线没有建起来'));
@@ -853,8 +863,10 @@
   let raf = 0;
   function frame() {
     raf = requestAnimationFrame(frame);
-    try { draw(); }
-    catch (e) { window.__domError = String(e && e.stack || e); }
+    try {
+      draw();
+      if (state.drawLayer) state.drawLayer.render();
+    } catch (e) { window.__domError = String(e && e.stack || e); }
   }
   const HUD_POS_KEY = 'dom-hud-pos-v1';
   function hudPad() {
