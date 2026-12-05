@@ -8,7 +8,7 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (typeof root !== 'undefined') root.DOM_DRAWINGS = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
-  const TOOLS = ['pointer', 'select', 'hline', 'hray', 'trend', 'vp'];
+  const TOOLS = ['pointer', 'select', 'hline', 'hray', 'trend', 'rect', 'vp'];
   const COLORS = ['#f5c451', '#4da3ff', '#ff5d67', '#2ee59d', '#c084fc'];
   const STORAGE_KEY = 'dom-drawings-v1';
 
@@ -16,7 +16,7 @@
     return type === 'hline' || type === 'hray' ? 1 : 2;
   }
   function isType(type) {
-    return type === 'hline' || type === 'hray' || type === 'trend' || type === 'vp';
+    return type === 'hline' || type === 'hray' || type === 'trend' || type === 'rect' || type === 'vp';
   }
   function clampRows(n) {
     if (n == null || n === '') return 24;
@@ -89,6 +89,21 @@
     const next = clone(drawing);
     if (which === 'b' && next.b) next.b = p;
     else next.a = p;
+    return next;
+  }
+  // 矩形四个角：a、b 是对角，c 是 a 的时间配 b 的价格，d 是 b 的时间配 a 的价格。
+  function setCorner(drawing, which, pt) {
+    const p = point(pt);
+    if (!p || !drawing || !drawing.b) return drawing;
+    const next = clone(drawing);
+    if (which === 'b') next.b = p;
+    else if (which === 'c') {
+      next.a = { time: p.time, price: drawing.a.price };
+      next.b = { time: drawing.b.time, price: p.price };
+    } else if (which === 'd') {
+      next.a = { time: drawing.a.time, price: p.price };
+      next.b = { time: p.time, price: drawing.b.price };
+    } else next.a = p;
     return next;
   }
   function barStep(bars) {
@@ -204,6 +219,24 @@
         lines.push({ x1: A.x - ux * L, y1: A.y - uy * L, x2: B.x + ux * L, y2: B.y + uy * L });
       } else lines.push({ x1: A.x, y1: A.y, x2: B.x, y2: B.y });
       handles.push({ x: A.x, y: A.y, which: 'a' }, { x: B.x, y: B.y, which: 'b' });
+      return { lines: lines, handles: handles, fills: fills, labels: labels };
+    }
+    if (drawing.type === 'rect') {
+      const x1 = Math.min(A.x, B.x);
+      const x2 = Math.max(A.x, B.x);
+      const y1 = Math.min(A.y, B.y);
+      const y2 = Math.max(A.y, B.y);
+      fills.push({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
+      lines.push({ x1: x1, y1: y1, x2: x2, y2: y1 });
+      lines.push({ x1: x2, y1: y1, x2: x2, y2: y2 });
+      lines.push({ x1: x2, y1: y2, x2: x1, y2: y2 });
+      lines.push({ x1: x1, y1: y2, x2: x1, y2: y1 });
+      handles.push(
+        { x: A.x, y: A.y, which: 'a' },
+        { x: B.x, y: B.y, which: 'b' },
+        { x: A.x, y: B.y, which: 'c' },
+        { x: B.x, y: A.y, which: 'd' }
+      );
       return { lines: lines, handles: handles, fills: fills, labels: labels };
     }
     return { lines: lines, handles: handles, fills: fills, labels: labels };
@@ -338,6 +371,10 @@
       const hnd = geom.handles[i];
       if (Math.hypot(px - hnd.x, py - hnd.y) <= th + 3) return { part: hnd.which, dist: Math.hypot(px - hnd.x, py - hnd.y) };
     }
+    if (drawing.type === 'rect' && geom.fills.length) {
+      const f = geom.fills[0];
+      if (px >= f.x && px <= f.x + f.w && py >= f.y && py <= f.y + f.h) return { part: 'body', dist: 0 };
+    }
     if (drawing.type === 'hline') {
       const y = map.y(drawing.a.price);
       if (y != null && Math.abs(py - y) <= th) return { part: 'body', dist: Math.abs(py - y) };
@@ -390,6 +427,7 @@
     clone: clone,
     translate: translate,
     setPoint: setPoint,
+    setCorner: setCorner,
     vpProfile: vpProfile,
     fixedProfile: fixedProfile,
     barStep: barStep,

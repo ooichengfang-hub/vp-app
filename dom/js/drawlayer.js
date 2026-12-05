@@ -18,6 +18,7 @@
     hline: ['水平线', '水平线，价格标在右侧坐标'],
     hray: ['射线', '水平射线，从一点向右'],
     trend: ['趋势', '趋势线，点两次或按住拖一条'],
+    rect: ['矩形', '矩形：拖出一块时间价格区间，可拖四角和框内'],
     vp: ['固定VP', '固定范围成交量分布：拖一段 K 线，画出 POC、VAH、VAL']
   };
 
@@ -226,7 +227,7 @@
       ctx.save();
       ctx.lineWidth = active ? 2 : 1.4;
       ctx.strokeStyle = d.color;
-      ctx.fillStyle = hexAlpha(d.color, '33');
+      ctx.fillStyle = d.color;
       ctx.setLineDash(d.preview ? [5, 4] : []);
       for (let i = 0; i < geom.fills.length; i++) {
         const f = geom.fills[i];
@@ -478,20 +479,20 @@
           render();
           return;
         }
+        const cur = find(drag.id);
+        if (!cur) { render(); return; }
         if (drag.part === 'body') {
           const moved = Lib.translate(origin, pt.time - drag.start.time, pt.price - drag.start.price);
-          const cur = find(drag.id);
-          if (cur) {
-            cur.a = moved.a;
-            cur.b = moved.b;
-          }
+          cur.a = moved.a;
+          cur.b = moved.b;
+        } else if (cur.type === 'rect') {
+          const moved = Lib.setCorner(origin, drag.part, pt);
+          cur.a = moved.a;
+          cur.b = moved.b;
         } else {
           const moved = Lib.setPoint(origin, drag.part, pt);
-          const cur = find(drag.id);
-          if (cur) {
-            cur.a = moved.a;
-            cur.b = moved.b;
-          }
+          cur.a = moved.a;
+          cur.b = moved.b;
         }
         render();
         return;
