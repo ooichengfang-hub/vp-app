@@ -1,0 +1,920 @@
+'use strict';
+/**
+ * BTCUSDT 盘口页面。只读 Binance 公开行情。
+ * 深度：先订阅 /public 的 diff，再拉 fapi 快照，按序号对齐。
+ * 快照失败时改看 depth20，并在横幅里写明这不是完整本地簿。
+ * 成交在 /market 的 aggTrade，K 线在 /market 的 kline。
+ */
+(function () {
+  const B = window.DOMBOOK;
+  if (!B) return;
+
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const stackedQuery = window.matchMedia('(max-width: 720px)');
+  const TF_LABEL = { '1m': '1 分钟', '5m': '5 分钟', '15m': '15 分钟' };
+  const FONT = '12px ui-sans-serif, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+  const FONT_B = '600 12px ui-sans-serif, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+  const shown = new Map();
+
+  const state = {
+    group: 0.1,
+    interval: '1m',
+    book: B.createBook(),
+    partial: null,
+    tape: B.createTape(B.TAPE_MS),
+    absorb: B.createAbsorb(),
+    prices: [],
+    flashes: new Map(),
+    eaten: [],
+    tickBadge: null,
+    prevTouch: null,
+    prevAt: 0,
+    mode: '',
+    lastPx: null,
+    lastSide: '',
+    midPrice: null,
+    bars: [],
+    liveBars: [],
+    historyReady: false,
+    klineNote: '',
+    kGen: 0,
+    depthGen: 0,
+    tradeGen: 0,
+    snapGen: 0,
+    partialGen: 0,
+    snapAttempt: 0,
+    snapTimer: 0,
+    depthStarted: false,
+    depthDown: false,
+    tradeUp: null,
+    klineUp: null,
+    stopDepth: null,
+    stopTrade: null,
+    stopKline: null,
+    stopPartial: null,
+    banner: '',
+    hudKey: '',
+    liveAt: 0,
+    hiddenAt: 0,
+    chart: null,
+    candle: null,
+    volume: null,
+    priceLine: null,
+    priceLinePx: null
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+  function colors() {
+    return {
+      ask: cssVar('--ask'),
+      bid: cssVar('--bid'),
+      askBar: cssVar('--ask-bar'),
+      bidBar: cssVar('--bid-bar'),
+      bestAsk: cssVar('--best-ask'),
+      bestBid: cssVar('--best-bid'),
+      text: cssVar('--text'),
+      sub: cssVar('--sub'),
+      beam: cssVar('--beam'),
+      amber: cssVar('--amber'),
+      grid: cssVar('--grid'),
+      bg: cssVar('--bg'),
+      card: cssVar('--card'),
+      flash: cssVar('--flash')
+    };
+  }
+
+  function loadPrefs() {
+    try {
+      const raw = JSON.parse(localStorage.getItem('dom-book-v1') || 'null');
+      if (!raw) return;
+      state.group = B.matchGroup(raw.group);
+      state.interval = B.matchInterval(raw.interval);
+    } catch (e) { /* 隐私模式读不到时用默认档 */ }
+  }
+  function savePrefs() {
+    try {
+      localStorage.setItem('dom-book-v1', JSON.stringify({ group: state.group, interval: state.interval }));
+    } catch (e) {}
+  }
+  function setPill(id, mode, text, title) {
+    const node = $(id);
+    const tip = title || text;
+    if (node.dataset.mode === mode && node.textContent === text && node.title === tip) return;
+    node.dataset.mode = mode;
+    node.textContent = text;
+    node.title = tip;
+  }
+  function setBanner(text) {
+    state.banner = text || '';
+    $('banner').hidden = !text;
+    $('banner-text').textContent = text || '';
+  }
+  async function getText(url) {
+    let res;
+    try {
+      res = await fetch(url, { cache: 'no-store' });
+    } catch (e) {
+      const err = new Error('没有读到 HTTP 状态');
+      err.network = true;
+      throw err;
+    }
+    const text = await res.text();
+    if (!res.ok) {
+      let msg = 'HTTP ' + res.status;
+      try {
+        const body = JSON.parse(text);
+        if (body && body.msg) msg = body.msg;
+      } catch (e2) {}
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    return text;
+  }
+
+  function view() {
+    if (state.book.synced && B.bookTouch(state.book)) return { book: state.book, mode: 'synced' };
+    if (state.partial && Date.now() - state.partial.at < 2000 && B.bookTouch(state.partial.book)) {
+      return { book: state.partial.book, mode: 'partial' };
+    }
+    if (B.bookTouch(state.book)) return { book: state.book, mode: 'stale' };
+    return { book: null, mode: 'empty' };
+  }
+  function bookStatus() {
+    const v = view();
+    if (v.mode === 'synced') return { mode: 'ok', text: '盘口 · 已同步', title: '本地盘口已按 diff 序号和快照对齐' };
+    if (state.book.reason === 'pu' || state.book.reason === 'bridge') {
+      return { mode: 'bad', text: '盘口 · 跳号重同步', title: '更新序号对不上，正在重新要深度快照' };
+    }
+    if (v.mode === 'partial') {
+      return { mode: 'bad', text: '盘口 · 前20档', title: '深度快照还没成功。现在只显示实时前 20 档，不是完整本地簿' };
+    }
+    if (state.depthDown) return { mode: 'bad', text: '盘口 · 重连中', title: '深度连接断开了，正在重连并重新同步' };
+    if (!state.depthStarted) return { mode: 'wait', text: '盘口 · 未连接', title: '还没有连接深度' };
+    return { mode: 'wait', text: '盘口 · 同步中', title: '正在缓存 diff，并请求 /fapi/v1/depth 快照' };
+  }
+
+  function openSocket(url, genFn, handlers) {
+    let attempt = 0;
+    let socket = null;
+    let timer = 0;
+    let stopped = false;
+    const gen = genFn();
+    function connect() {
+      if (stopped || gen !== genFn()) return;
+      try { socket = new WebSocket(url); }
+      catch (e) { schedule(); return; }
+      socket.onopen = function () {
+        if (stopped || gen !== genFn()) return;
+        attempt = 0;
+        if (handlers.open) handlers.open();
+      };
+      socket.onmessage = function (ev) {
+        if (stopped || gen !== genFn()) return;
+        if (handlers.message) handlers.message(ev.data);
+      };
+      socket.onerror = function () {};
+      socket.onclose = function () {
+        if (stopped || gen !== genFn()) return;
+        if (handlers.down) handlers.down();
+        schedule();
+      };
+    }
+    function schedule() {
+      attempt += 1;
+      timer = setTimeout(connect, B.backoffMs(attempt));
+    }
+    connect();
+    return function stop() {
+      stopped = true;
+      clearTimeout(timer);
+      if (socket && socket.readyState < 2) {
+        try { socket.close(); } catch (e) {}
+      }
+    };
+  }
+
+  function scheduleSnapshot(immediate) {
+    state.snapGen += 1;
+    const gen = state.snapGen;
+    clearTimeout(state.snapTimer);
+    const wait = immediate ? 0 : B.backoffMs(Math.max(1, state.snapAttempt));
+    state.snapTimer = setTimeout(function () { fetchSnapshot(gen); }, wait);
+  }
+  async function fetchSnapshot(gen) {
+    if (gen !== state.snapGen) return;
+    try {
+      const text = await getText(B.depthRestUrl());
+      if (gen !== state.snapGen) return;
+      const snap = B.parseSnapshot(text);
+      if (snap.error) {
+        const err = new Error(snap.error);
+        err.status = 200;
+        throw err;
+      }
+      const result = B.applySnapshot(state.book, snap);
+      const touch = B.bookTouch(state.book);
+      if (state.book.synced && touch && touch.spreadTicks >= 0) {
+        state.snapAttempt = 0;
+        setBanner('');
+        stopPartial();
+      } else if (result.action === 'resync' || !touch || touch.spreadTicks < 0) {
+        state.snapAttempt += 1;
+        state.book.synced = false;
+        state.book.hasSnapshot = false;
+        if (!state.book.reason || state.book.reason === 'live' || state.book.reason === 'snapshot') state.book.reason = 'bridge';
+        ensurePartial();
+        scheduleSnapshot(false);
+      } else {
+        setTimeout(function () {
+          if (!state.book.synced) ensurePartial();
+        }, 1200);
+      }
+      onBookView();
+    } catch (e) {
+      if (gen !== state.snapGen) return;
+      state.snapAttempt += 1;
+      const status = e.status ? ('HTTP ' + e.status + ' ') : '';
+      setBanner('深度快照失败（' + status + (e.message || '没有读到状态') + '）。正在重试。下面先显示实时前 20 档，快照恢复后会换成完整本地盘口。');
+      ensurePartial();
+      scheduleSnapshot(false);
+    }
+  }
+  function ensurePartial() {
+    if (state.stopPartial || state.book.synced) return;
+    state.partialGen += 1;
+    const gen = state.partialGen;
+    state.stopPartial = openSocket(B.partialWsUrl(), function () { return state.partialGen; }, {
+      message: function (data) {
+        if (state.book.synced || gen !== state.partialGen) return;
+        const ev = B.parseDepthMessage(data);
+        if (!ev) return;
+        state.partial = { book: B.bookFromLevels(ev.b, ev.a), at: Date.now() };
+        onBookView();
+      }
+    });
+  }
+  function stopPartial() {
+    state.partialGen += 1;
+    if (state.stopPartial) state.stopPartial();
+    state.stopPartial = null;
+    state.partial = null;
+  }
+  function startDepth() {
+    if (state.stopDepth) state.stopDepth();
+    const prev = state.book;
+    state.depthGen += 1;
+    state.book = B.createBook();
+    if (prev && (prev.bids.size || prev.asks.size)) {
+      state.book.bids = prev.bids;
+      state.book.asks = prev.asks;
+      state.book.reason = 'reconnect';
+    }
+    state.depthStarted = true;
+    state.depthDown = false;
+    state.stopDepth = openSocket(B.depthWsUrl(), function () { return state.depthGen; }, {
+      open: function () {
+        state.depthDown = false;
+        state.book.synced = false;
+        state.book.hasSnapshot = false;
+        state.book.buffer = [];
+        state.book.prevU = null;
+        scheduleSnapshot(true);
+      },
+      down: function () {
+        state.depthDown = true;
+        state.book.synced = false;
+        state.book.hasSnapshot = false;
+        state.book.buffer = [];
+        state.book.reason = 'reconnect';
+        ensurePartial();
+      },
+      message: function (data) {
+        const result = B.pushDepth(state.book, data);
+        if (result.action === 'resync') {
+          state.snapAttempt = Math.max(1, state.snapAttempt);
+          ensurePartial();
+          scheduleSnapshot(false);
+        }
+        const touch = B.bookTouch(state.book);
+        if (state.book.synced && touch && touch.spreadTicks < 0) {
+          state.book.synced = false;
+          state.book.hasSnapshot = false;
+          state.book.reason = 'bridge';
+          scheduleSnapshot(false);
+        }
+        onBookView();
+      }
+    });
+  }
+  function startTrades() {
+    if (state.stopTrade) state.stopTrade();
+    state.tradeGen += 1;
+    state.stopTrade = openSocket(B.tradeWsUrl(), function () { return state.tradeGen; }, {
+      open: function () { state.tradeUp = true; },
+      down: function () { state.tradeUp = false; },
+      message: function (data) {
+        const tr = B.parseAggTrade(data);
+        if (!tr) return;
+        const now = Date.now();
+        B.pushTrade(state.tape, { price: tr.price, qty: tr.qty, side: tr.side, t: tr.time || now }, now);
+        state.lastPx = tr.price;
+        state.lastSide = tr.side;
+        const v = view();
+        if (v.book) B.absorbOnTrade(state.absorb, tr, v.book, state.group, now);
+        const tick = B.toTick(tr.price);
+        if (tick != null) {
+          const g = B.groupTicks(state.group);
+          const side = tr.side === 'buy' ? 'ask' : 'bid';
+          const bucket = side === 'ask' ? B.askBucket(tick, g) : B.bidBucket(tick, g);
+          state.flashes.set(side + ':' + bucket, now);
+        }
+      }
+    });
+  }
+
+  function clock(time) {
+    const d = new Date(Number(time) * 1000);
+    const p = function (n) { return String(n).padStart(2, '0'); };
+    return p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function ensureChart() {
+    if (state.chart || !window.LightweightCharts) {
+      if (!window.LightweightCharts && $('chart') && !$('chart').dataset.missing) {
+        $('chart').dataset.missing = '1';
+        $('chart').appendChild(el('p', '', 'K 线组件没有加载'));
+      }
+      return;
+    }
+    const LW = window.LightweightCharts;
+    const node = $('chart');
+    try {
+      const chart = LW.createChart(node, {
+        layout: { background: { color: cssVar('--bg') || '#0c0e12' }, textColor: cssVar('--sub') || '#9aa3b2', fontFamily: '-apple-system, "PingFang SC", sans-serif', fontSize: 11 },
+        grid: { vertLines: { color: cssVar('--grid') }, horzLines: { color: cssVar('--grid') } },
+        rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.22 } },
+        timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 5, barSpacing: 7 },
+        crosshair: { mode: LW.CrosshairMode ? LW.CrosshairMode.Normal : 0 },
+        handleScroll: { vertTouchDrag: false, horzTouchDrag: true },
+        localization: { locale: 'zh-CN', timeFormatter: clock }
+      });
+      const candle = chart.addCandlestickSeries({
+        upColor: cssVar('--bid'),
+        downColor: cssVar('--ask'),
+        borderVisible: false,
+        wickUpColor: cssVar('--bid'),
+        wickDownColor: cssVar('--ask'),
+        priceFormat: { type: 'price', precision: 1, minMove: 0.1 },
+        autoscaleInfoProvider: function (original) {
+          const base = original ? original() : null;
+          const mid = state.midPrice;
+          if (!(mid > 0)) return base;
+          let half = 18;
+          if (base && base.priceRange) half = Math.max(half, (base.priceRange.maxValue - base.priceRange.minValue) / 2);
+          return { priceRange: { minValue: mid - half, maxValue: mid + half } };
+        }
+      });
+      const volume = chart.addHistogramSeries({
+        priceFormat: { type: 'volume' },
+        priceScaleId: 'vol',
+        priceLineVisible: false,
+        lastValueVisible: false
+      });
+      chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.78, bottom: 0 } });
+      chart.timeScale().applyOptions({ tickMarkFormatter: function (time) { return clock(time); } });
+      const ro = new ResizeObserver(function () {
+        const w = node.clientWidth;
+        const h = node.clientHeight;
+        if (w > 0 && h > 0) chart.resize(w, h);
+      });
+      ro.observe(node);
+      if (node.clientWidth > 0 && node.clientHeight > 0) chart.resize(node.clientWidth, node.clientHeight);
+      state.chart = chart;
+      state.candle = candle;
+      state.volume = volume;
+    } catch (e) {
+      window.__domError = String(e && e.stack || e);
+      node.appendChild(el('p', '', 'K 线没有建起来'));
+    }
+  }
+  function barPoint(bar) {
+    return { time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close };
+  }
+  function volPoint(bar) {
+    return { time: bar.time, value: bar.volume, color: bar.close >= bar.open ? cssVar('--bid-bar') : cssVar('--ask-bar') };
+  }
+  function paintChart(bars) {
+    ensureChart();
+    if (!state.candle) return;
+    state.candle.setData(bars.map(barPoint));
+    state.volume.setData(bars.map(volPoint));
+  }
+  function paintBar(bar) {
+    ensureChart();
+    if (!state.candle) return;
+    try {
+      state.candle.update(barPoint(bar));
+      state.volume.update(volPoint(bar));
+    } catch (e) {
+      paintChart(state.bars);
+    }
+  }
+  async function loadHistory(gen) {
+    state.historyReady = false;
+    try {
+      const text = await getText(B.klineRestUrl(state.interval));
+      if (gen !== state.kGen) return;
+      const parsed = B.parseKlineResponse(text);
+      let bars = parsed.bars;
+      for (let i = 0; i < state.liveBars.length; i++) bars = B.upsertBar(bars, state.liveBars[i]);
+      state.bars = bars;
+      state.historyReady = true;
+      state.klineNote = bars.length ? '' : '历史 K 线是空的';
+      paintChart(state.bars);
+    } catch (e) {
+      if (gen !== state.kGen) return;
+      state.bars = state.liveBars.slice();
+      state.historyReady = true;
+      state.klineNote = e.status ? ('历史 K 线 HTTP ' + e.status) : ('历史 K 线没读到：' + (e.message || ''));
+      paintChart(state.bars);
+    }
+  }
+  function startKlines() {
+    if (state.stopKline) state.stopKline();
+    state.kGen += 1;
+    const gen = state.kGen;
+    state.bars = [];
+    state.liveBars = [];
+    state.historyReady = false;
+    state.klineNote = '';
+    paintChart([]);
+    loadHistory(gen);
+    state.stopKline = openSocket(B.klineWsUrl(state.interval), function () { return state.kGen; }, {
+      open: function () { state.klineUp = true; },
+      down: function () { state.klineUp = false; },
+      message: function (data) {
+        const parsed = B.parseKlineEvent(data);
+        if (!parsed || parsed.interval !== state.interval) return;
+        state.liveBars = B.upsertBar(state.liveBars, parsed.bar);
+        if (!state.historyReady) return;
+        state.bars = B.upsertBar(state.bars, parsed.bar);
+        paintBar(parsed.bar);
+      }
+    });
+  }
+
+  function onBookView() {
+    const v = view();
+    const now = Date.now();
+    if (v.mode !== state.mode) {
+      state.mode = v.mode;
+      state.prevTouch = null;
+      B.resetAbsorb(state.absorb);
+    }
+    if (!v.book) return;
+    const touch = B.bookTouch(v.book);
+    if (!touch) return;
+    if (state.prevTouch && now - state.prevAt < 700) {
+      const step = B.tickStep(state.prevTouch, touch);
+      if (step) state.tickBadge = { text: step.text, dir: step.dir, until: now + 1600 };
+      const hits = B.eaten(state.prevTouch, touch, state.tape, now);
+      for (let i = 0; i < hits.length; i++) {
+        state.eaten.push({ tick: hits[i].tick, side: hits[i].side, text: hits[i].text, until: now + 1200 });
+      }
+      if (state.eaten.length > 6) state.eaten.splice(0, state.eaten.length - 6);
+    }
+    state.prevTouch = { bidTick: touch.bidTick, askTick: touch.askTick, bidQty: touch.bidQty, askQty: touch.askQty };
+    state.prevAt = now;
+    B.pushPrice(state.prices, touch, now);
+    state.midPrice = (touch.bidTick + touch.askTick) / 20;
+    B.absorbOnBook(state.absorb, v.book, state.group, now);
+  }
+
+  function paintControls() {
+    const groups = $('groups');
+    groups.replaceChildren();
+    B.GROUPS.forEach(function (g) {
+      const b = el('button', '', String(g));
+      b.type = 'button';
+      b.title = '按 ' + g + ' USDT 聚合';
+      b.setAttribute('aria-pressed', String(Math.abs(g - state.group) < 1e-9));
+      b.addEventListener('click', function () {
+        if (Math.abs(g - state.group) < 1e-9) return;
+        state.group = g;
+        B.resetAbsorb(state.absorb);
+        savePrefs();
+        paintControls();
+      });
+      groups.appendChild(b);
+    });
+    const tfs = $('tfs');
+    tfs.replaceChildren();
+    B.INTERVALS.forEach(function (iv) {
+      const b = el('button', '', iv === '1m' ? '1分' : iv === '5m' ? '5分' : '15分');
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(iv === state.interval));
+      b.addEventListener('click', function () {
+        if (state.interval === iv) return;
+        state.interval = iv;
+        savePrefs();
+        $('chart-title').textContent = TF_LABEL[iv];
+        paintControls();
+        startKlines();
+      });
+      tfs.appendChild(b);
+    });
+    $('chart-title').textContent = TF_LABEL[state.interval] || '1 分钟';
+  }
+  function renderHud(now) {
+    const sum = B.tapeSummary(state.tape, now);
+    const v = view();
+    const touch = v.book ? B.bookTouch(v.book) : null;
+    const stuck = B.evaluateStuck(
+      state.prices,
+      state.tape,
+      now,
+      B.stuckThreshold(touch ? touch.askQty : 0),
+      B.stuckThreshold(touch ? touch.bidQty : 0)
+    );
+    const key = [sum.buyN, sum.buyQty.toFixed(3), sum.sellN, sum.sellQty.toFixed(3), stuck.text, stuck.sub].join('|');
+    if (key !== state.hudKey) {
+      state.hudKey = key;
+      const hud = $('hud');
+      hud.replaceChildren();
+      hud.appendChild(el('div', 'k', '近 30 秒'));
+      const buy = el('div', 'row buy');
+      buy.appendChild(el('span', '', '主动买'));
+      buy.appendChild(el('b', '', sum.buyN + ' 笔  ' + sum.buyQty.toFixed(3)));
+      const sell = el('div', 'row sell');
+      sell.appendChild(el('span', '', '主动卖'));
+      sell.appendChild(el('b', '', sum.sellN + ' 笔  ' + sum.sellQty.toFixed(3)));
+      hud.appendChild(buy);
+      hud.appendChild(sell);
+      if (stuck.stuck) {
+        hud.appendChild(el('div', 'stuck', stuck.text));
+        if (stuck.sub) hud.appendChild(el('div', 'sub', stuck.sub));
+      }
+    }
+    if (now - state.liveAt > 2000) {
+      state.liveAt = now;
+      const px = state.lastPx ? B.fmtTick(B.toTick(state.lastPx)) : '—';
+      $('live').textContent = 'BTCUSDT ' + px + '。' + bookStatus().text + '。主动买 ' + sum.buyN + ' 笔，主动卖 ' + sum.sellN + ' 笔。' + (stuck.text || '');
+    }
+  }
+  function renderChrome(touch, now) {
+    const last = $('last');
+    const px = state.lastPx != null ? state.lastPx : (touch ? (touch.bidTick + touch.askTick) / 20 : null);
+    const text = px != null ? B.fmtTick(B.toTick(px)) : '—';
+    if (last.textContent !== text) last.textContent = text;
+    const cls = state.lastSide === 'buy' ? 'buy' : state.lastSide === 'sell' ? 'sell' : '';
+    if (last.className !== cls) last.className = cls;
+    const spread = touch && touch.spreadTicks >= 0 ? ('价差 ' + B.fmtTick(touch.spreadTicks)) : '价差 —';
+    if ($('spread').textContent !== spread) $('spread').textContent = spread;
+    const st = bookStatus();
+    setPill('st-book', st.mode, st.text, st.title);
+    if (state.tradeUp === true) setPill('st-trade', 'ok', '成交 · 已连接', 'btcusdt@aggTrade 已连接');
+    else if (state.tradeUp === false) setPill('st-trade', 'bad', '成交 · 重连', '主动成交流断开了，正在重连');
+    else setPill('st-trade', 'wait', '成交 · 未连接', '正在连接主动成交');
+    if (state.klineUp === true) setPill('st-kline', state.klineNote ? 'bad' : 'ok', 'K线 · 已连接', state.klineNote || '实时 K 线已连接');
+    else if (state.klineUp === false) setPill('st-kline', 'bad', 'K线 · 重连', state.klineNote || 'K 线连接断开了');
+    else setPill('st-kline', 'wait', 'K线 · 未连接', '正在连接 K 线');
+    const note = $('chart-note');
+    const noteText = state.klineNote && state.bars.length < 2 ? state.klineNote + '。图上只画已经收到的实时 K 线。' : '';
+    note.hidden = !noteText;
+    note.textContent = noteText;
+    const tick = $('tick');
+    if (state.tickBadge && state.tickBadge.until > now) {
+      tick.hidden = false;
+      tick.textContent = state.tickBadge.text;
+      tick.className = 'tick ' + (state.tickBadge.dir === 'up' ? 'up' : 'dn');
+    } else if (!tick.hidden) {
+      tick.hidden = true;
+      tick.textContent = '';
+    }
+  }
+
+  function smooth(key, target) {
+    const prev = shown.has(key) ? shown.get(key) : target;
+    const next = reduceMotion ? target : prev + (target - prev) * 0.38;
+    const value = Math.abs(next - target) < 0.01 ? target : next;
+    shown.set(key, value);
+    return value;
+  }
+  function roundRect(ctx, x, y, w, h, r) {
+    const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, radius);
+    else {
+      ctx.moveTo(x + radius, y);
+      ctx.arcTo(x + w, y, x + w, y + h, radius);
+      ctx.arcTo(x + w, y + h, x, y + h, radius);
+      ctx.arcTo(x, y + h, x, y, radius);
+      ctx.arcTo(x, y, x + w, y, radius);
+      ctx.closePath();
+    }
+  }
+  function syncPriceLine() {
+    if (!state.candle || !(state.midPrice > 0)) return;
+    if (state.priceLine && state.priceLinePx != null && Math.abs(state.priceLinePx - state.midPrice) < 0.04) return;
+    const color = cssVar('--beam');
+    if (!state.priceLine) {
+      state.priceLine = state.candle.createPriceLine({
+        price: state.midPrice,
+        color: color,
+        lineWidth: 1,
+        axisLabelVisible: true,
+        title: ''
+      });
+    } else {
+      state.priceLine.applyOptions({ price: state.midPrice, color: color });
+    }
+    state.priceLinePx = state.midPrice;
+  }
+  function alignBeam() {
+    const beam = $('beam');
+    if (stackedQuery.matches || !(state.midPrice > 0) || !state.candle) {
+      beam.hidden = true;
+      return null;
+    }
+    let y = null;
+    try { y = state.candle.priceToCoordinate(state.midPrice); } catch (e) { y = null; }
+    if (y == null || !Number.isFinite(y)) {
+      beam.hidden = true;
+      return null;
+    }
+    const stage = $('stage').getBoundingClientRect();
+    const chart = $('chart').getBoundingClientRect();
+    const canvas = $('ladder').getBoundingClientRect();
+    beam.hidden = false;
+    beam.style.top = (chart.top - stage.top + y) + 'px';
+    return chart.top + y - canvas.top;
+  }
+  function flashAlpha(key, now) {
+    const t = state.flashes.get(key);
+    if (!t) return 0;
+    const age = now - t;
+    if (age > 280) {
+      state.flashes.delete(key);
+      return 0;
+    }
+    return 1 - age / 280;
+  }
+  function rowLabel(row, now) {
+    const parts = [];
+    if (row.ask > 0 || row.bestAsk) {
+      const ask = B.absorbAt(state.absorb, 'ask', row.tick, now);
+      if (ask && ask.refillText) parts.push(ask.refillText);
+      if (ask && ask.label) parts.push(ask.label);
+    }
+    if (row.bid > 0 || row.bestBid) {
+      const bid = B.absorbAt(state.absorb, 'bid', row.tick, now);
+      if (bid && bid.refillText && parts.indexOf(bid.refillText) < 0) parts.push(bid.refillText);
+      if (bid && bid.label && parts.indexOf(bid.label) < 0) parts.push(bid.label);
+    }
+    return parts.join(' ');
+  }
+
+  function draw() {
+    const now = Date.now();
+    renderHud(now);
+    syncPriceLine();
+    const canvas = $('ladder');
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (w < 2 || h < 2) return;
+    const pw = Math.floor(w * dpr);
+    const ph = Math.floor(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const c = colors();
+    const v = view();
+    const touch = v.book ? B.bookTouch(v.book) : null;
+    renderChrome(touch, now);
+    ctx.font = FONT;
+    ctx.textBaseline = 'middle';
+    if (!v.book || !touch) {
+      ctx.fillStyle = c.sub;
+      ctx.textAlign = 'center';
+      ctx.fillText('正在同步盘口…', w / 2, h / 2);
+      $('beam').hidden = true;
+      return;
+    }
+    const ladder = B.buildLadder(v.book, state.group, B.rowsEachSide(h));
+    if (!ladder) return;
+    const buckets = B.tapeByBucket(state.tape, state.group, now);
+    const linkY = alignBeam();
+    let maxQty = 0;
+    for (let i = 0; i < ladder.rows.length; i++) maxQty = Math.max(maxQty, ladder.rows[i].bid, ladder.rows[i].ask);
+    const rowH = Math.max(15, Math.min(24, (h - 8) / Math.max(1, ladder.eachSide * 2)));
+    const dividerY = linkY == null ? h / 2 : linkY;
+    const gStep = ladder.groupTicks || 1;
+    const midTick = ladder.midTick;
+    function rowY(tick) { return dividerY - ((tick - midTick) / gStep) * rowH; }
+    const priceW = Math.min(84, Math.max(64, w * 0.18));
+    const tagW = w < 460 ? 118 : 156;
+    const tradeW = 52;
+    const barX = priceW + 8;
+    const barMax = Math.max(28, w - barX - tradeW - tagW - 12);
+
+    for (let i = 0; i < ladder.rows.length; i++) {
+      const row = ladder.rows[i];
+      const y = rowY(row.tick);
+      if (y < -rowH || y > h + rowH) continue;
+      const dist = Math.abs(row.tick - midTick) / gStep;
+      const fade = (row.bestBid || row.bestAsk) ? 1 : Math.max(0.5, 1 - dist / (ladder.eachSide * 1.7));
+      ctx.globalAlpha = fade;
+      if (row.bestAsk || row.bestBid) {
+        ctx.fillStyle = row.bestAsk && row.bestBid ? c.grid : row.bestAsk ? c.bestAsk : c.bestBid;
+        ctx.fillRect(0, y - rowH / 2, w, rowH);
+      }
+      const askFlash = flashAlpha('ask:' + row.tick, now);
+      const bidFlash = flashAlpha('bid:' + row.tick, now);
+      if (askFlash || bidFlash) {
+        ctx.fillStyle = c.flash;
+        ctx.globalAlpha = Math.max(askFlash, bidFlash) * 0.85;
+        ctx.fillRect(barX, y - rowH / 2 + 1, barMax, rowH - 2);
+        ctx.globalAlpha = fade;
+      }
+      drawSide(ctx, c, row, y, rowH, barX, barMax, maxQty);
+      ctx.fillStyle = row.bestAsk && !(row.bestBid && row.bid > row.ask) ? c.ask : row.bid > 0 || row.bestBid ? c.bid : c.sub;
+      if (row.bestAsk && row.bestBid) ctx.fillStyle = c.text;
+      ctx.font = (row.bestBid || row.bestAsk) ? FONT_B : FONT;
+      ctx.textAlign = 'right';
+      ctx.fillText(B.fmtTick(row.tick), priceW, y);
+      const askTrade = buckets.get('ask:' + row.tick);
+      const bidTrade = buckets.get('bid:' + row.tick);
+      const tradeQty = Math.max(askTrade ? askTrade.qty : 0, bidTrade ? bidTrade.qty : 0);
+      const tradeBuy = askTrade && (!bidTrade || askTrade.qty >= bidTrade.qty);
+      if (tradeQty > 0) {
+        ctx.font = FONT;
+        ctx.fillStyle = tradeBuy ? c.bid : c.ask;
+        ctx.textAlign = 'right';
+        ctx.fillText(B.fmtQty(tradeQty), barX + barMax + tradeW - 4, y);
+      }
+      const label = rowLabel(row, now);
+      if (label) {
+        ctx.font = '600 11px ui-sans-serif, -apple-system, "PingFang SC", sans-serif';
+        ctx.fillStyle = c.amber;
+        ctx.textAlign = 'left';
+        ctx.fillText(label, w - tagW + 2, y);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.save();
+    ctx.strokeStyle = c.beam;
+    ctx.globalAlpha = linkY == null ? 1 : 0.9;
+    ctx.lineWidth = linkY == null ? 1.5 : 1;
+    ctx.shadowColor = c.beam;
+    ctx.shadowBlur = reduceMotion || linkY != null ? 0 : 10;
+    ctx.beginPath();
+    ctx.moveTo(0, dividerY);
+    ctx.lineTo(w, dividerY);
+    ctx.stroke();
+    ctx.restore();
+    state.eaten = state.eaten.filter(function (mark) { return mark.until > now; });
+    for (let i = 0; i < state.eaten.length; i++) {
+      const mark = state.eaten[i];
+      const bucket = mark.side === 'ask' ? B.askBucket(mark.tick, ladder.groupTicks) : B.bidBucket(mark.tick, ladder.groupTicks);
+      const y = rowY(bucket);
+      if (y < 8 || y > h - 8) continue;
+      drawPill(ctx, c, mark.text, w - tagW + 2, y - rowH * 0.55, '#1d1d1f', c.amber);
+    }
+  }
+  function drawSide(ctx, c, row, y, rowH, barX, barMax, maxQty) {
+    const both = row.ask > 0 && row.bid > 0;
+    if (row.ask > 0) {
+      const qty = smooth('a' + row.tick, row.ask);
+      const width = maxQty > 0 ? Math.max(2, qty / maxQty * barMax) : 2;
+      const top = both ? y - rowH / 2 + 2 : y - Math.min(8, rowH / 2 - 2);
+      const height = both ? rowH / 2 - 3 : Math.min(14, rowH - 6);
+      ctx.fillStyle = c.askBar;
+      ctx.fillRect(barX, top, width, height);
+      paintQty(ctx, B.fmtQty(row.ask), barX, width, both ? top + height / 2 : y);
+    }
+    if (row.bid > 0) {
+      const qty = smooth('b' + row.tick, row.bid);
+      const width = maxQty > 0 ? Math.max(2, qty / maxQty * barMax) : 2;
+      const top = both ? y + 1 : y - Math.min(8, rowH / 2 - 2);
+      const height = both ? rowH / 2 - 3 : Math.min(14, rowH - 6);
+      ctx.fillStyle = c.bidBar;
+      ctx.fillRect(barX, top, width, height);
+      paintQty(ctx, B.fmtQty(row.bid), barX, width, both ? top + height / 2 : y);
+    }
+  }
+  function paintQty(ctx, text, barX, width, y) {
+    if (!text) return;
+    ctx.font = FONT_B;
+    if (width > 46) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,.45)';
+      ctx.shadowBlur = 2;
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'right';
+      ctx.fillText(text, barX + width - 5, y);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = cssVar('--text');
+      ctx.textAlign = 'left';
+      ctx.fillText(text, barX + width + 4, y);
+    }
+  }
+  function drawPill(ctx, c, text, x, y, color, border) {
+    ctx.font = FONT_B;
+    const tw = ctx.measureText(text).width;
+    const w = tw + 14;
+    const h = 18;
+    ctx.fillStyle = c.bg;
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1;
+    roundRect(ctx, x, y - h / 2, w, h, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    ctx.fillText(text, x + 7, y);
+  }
+
+  let raf = 0;
+  function frame() {
+    raf = requestAnimationFrame(frame);
+    try { draw(); }
+    catch (e) { window.__domError = String(e && e.stack || e); }
+  }
+  function boot() {
+    loadPrefs();
+    paintControls();
+    const note = document.querySelector('.brand span');
+    if (note) note.title = '快照 GET https://fapi.binance.com/fapi/v1/depth · 深度 wss://fstream.binance.com/public/ws/btcusdt@depth@100ms · 成交和 K 线在 /market';
+    ensureChart();
+    startDepth();
+    startTrades();
+    startKlines();
+    $('banner-retry').addEventListener('click', function () {
+      state.snapAttempt = 0;
+      scheduleSnapshot(true);
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        state.hiddenAt = Date.now();
+        cancelAnimationFrame(raf);
+        return;
+      }
+      frame();
+      if (state.hiddenAt && Date.now() - state.hiddenAt > 10000) startDepth();
+    });
+    const scheme = window.matchMedia('(prefers-color-scheme: dark)');
+    if (scheme.addEventListener) {
+      scheme.addEventListener('change', function () {
+        if (!state.chart) return;
+        state.chart.applyOptions({
+          layout: { background: { color: cssVar('--bg') }, textColor: cssVar('--sub') },
+          grid: { vertLines: { color: cssVar('--grid') }, horzLines: { color: cssVar('--grid') } }
+        });
+        if (state.candle) {
+          state.candle.applyOptions({ upColor: cssVar('--bid'), downColor: cssVar('--ask'), wickUpColor: cssVar('--bid'), wickDownColor: cssVar('--ask') });
+        }
+        if (state.bars.length) paintChart(state.bars);
+      });
+    }
+    frame();
+  }
+
+  window.__domStatus = function () {
+    const v = view();
+    const touch = v.book ? B.bookTouch(v.book) : null;
+    const sum = B.tapeSummary(state.tape, Date.now());
+    return {
+      mode: v.mode,
+      synced: !!state.book.synced,
+      reason: state.book.reason,
+      banner: state.banner,
+      bid: touch ? B.fmtTick(touch.bidTick) : '',
+      ask: touch ? B.fmtTick(touch.askTick) : '',
+      spread: touch ? touch.spreadTicks : null,
+      buyN: sum.buyN,
+      sellN: sum.sellN,
+      bars: state.bars.length,
+      group: state.group,
+      interval: state.interval,
+      error: window.__domError || ''
+    };
+  };
+
+  boot();
+})();

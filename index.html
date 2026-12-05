@@ -30,6 +30,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .icon{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--seg);flex:none}
 .icon:active{opacity:.6}
 .icon svg{width:18px;height:18px}
+a.icon{text-decoration:none;color:inherit;-webkit-tap-highlight-color:transparent}
 main{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:16px max(20px,env(safe-area-inset-right)) 20px max(20px,env(safe-area-inset-left));min-height:0;height:calc(100vh - 62px)}
 .card{background:var(--card);border-radius:18px;box-shadow:var(--shadow);display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .ch{display:flex;align-items:center;gap:10px;padding:14px 16px 6px;min-height:50px}
@@ -177,6 +178,7 @@ body.mx main{grid-template-columns:40px 1fr}
   <div class="sp"></div>
   <span id="st"></span>
   <span class="conn" id="conn" title="实时连接"></span>
+  <a class="icon ms smc liq" href="dom/index.html" aria-label="BTCUSDT 盘口深度" title="BTCUSDT 盘口深度（Binance U 本位，只读）">盘口</a>
   <button class="icon ms" id="msBtn" aria-label="市场结构 HH/HL" title="市场结构 HH / HL / LH / LL（开/关）">HL</button>
   <button class="icon ms smc" id="smcBtn" aria-label="BOS / CHoCH / FVG" title="BOS → CHoCH → FVG 入场（开/关）">SMC</button>
   <button class="icon ms smc" id="bosBtn" aria-label="BOS / CHoCH 成交量分布" title="BOS / CHoCH 出现时画出这段的成交量分布（开/关）">BOS</button>
