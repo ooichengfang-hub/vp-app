@@ -371,9 +371,9 @@
       canvas.classList.toggle('on', !pan);
       try {
         chart.applyOptions({
-          handleScroll: pan,
-          handleScale: pan,
-          kineticScroll: { touch: pan, mouse: false }
+          handleScroll: { vertTouchDrag: false, horzTouchDrag: pan, mouseWheel: pan, pressedMouseMove: pan },
+          handleScale: { mouseWheel: pan, pinch: pan, axisPressedMouseMove: { time: pan, price: false } },
+          kineticScroll: { touch: false, mouse: false }
         });
       } catch (e) {}
     }
