@@ -31,7 +31,14 @@
   </p>
   <main class="stage" id="stage">
     <section class="pane ladder" aria-label="价格阶梯">
-      <div class="hud" id="hud"></div>
+      <div class="hud" id="hud">
+        <div class="hud-h" id="hud-handle" title="拖动移动，双击回到左上角">
+          <i class="grip" aria-hidden="true"></i>
+          <span>近 30 秒</span>
+          <button type="button" id="hud-reset" title="回到左上角" aria-label="面板回到左上角">复位</button>
+        </div>
+        <div id="hud-body"></div>
+      </div>
       <div id="tick" class="tick" hidden></div>
       <canvas id="ladder"></canvas>
     </section>

@@ -18,6 +18,10 @@
   --amber: #b86e00;
   --amber-bg: rgba(255, 159, 10, .16);
   --flash: rgba(255, 196, 64, .42);
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
   --pill: rgba(255, 255, 255, .9);
   --shadow: 0 8px 28px rgba(0, 0, 0, .06);
   color-scheme: light;
@@ -157,7 +161,53 @@ button { background: none; border: 0; cursor: pointer; }
   font-variant-numeric: tabular-nums;
   font-size: 12px;
 }
-.hud .k { color: var(--sub); font-size: 10px; letter-spacing: .04em; }
+.hud-h {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -2px -4px 4px;
+  padding: 2px 2px 2px 4px;
+  min-height: 28px;
+  border-radius: 8px;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  color: var(--sub);
+  font-size: 10px;
+  letter-spacing: .04em;
+}
+.hud-h span { flex: 1; }
+.hud.dragging .hud-h { cursor: grabbing; }
+.hud .grip {
+  width: 10px;
+  height: 12px;
+  flex: none;
+  background-image: radial-gradient(circle, currentColor .9px, transparent 1.1px);
+  background-size: 4px 4px;
+  background-position: center;
+  opacity: .8;
+}
+.hud-reset {
+  pointer-events: auto;
+  touch-action: manipulation;
+  min-width: 36px;
+  min-height: 26px;
+  padding: 0 6px;
+  border-radius: 7px;
+  color: var(--sub);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+.hud-reset:hover, .hud-reset:focus-visible { color: var(--text); background: var(--seg); }
+.hud.placed {
+  position: fixed;
+  z-index: 30;
+  max-width: min(280px, calc(100vw - 16px));
+}
+.hud #hud-body { pointer-events: none; }
 .hud .row { display: flex; justify-content: space-between; gap: 12px; margin-top: 2px; }
 .hud .buy b { color: var(--bid); }
 .hud .sell b { color: var(--ask); }

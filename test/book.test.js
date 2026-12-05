@@ -289,6 +289,15 @@ test('kline rows and events reject broken prices and upsert in place', () => {
   assert.equal(B.parseKlineEvent({ e: 'aggTrade' }), null);
 });
 
+test('a dragged panel stays inside the viewport and can sit on the margin', () => {
+  assert.deepEqual(B.clampBox(40, 50, 100, 80, 800, 600, { l: 8, t: 8, r: 8, b: 8 }), { l: 40, t: 50 });
+  assert.deepEqual(B.clampBox(900, -20, 100, 80, 400, 300, 8), { l: 292, t: 8 });
+  assert.deepEqual(B.clampBox(10, 500, 80, 40, 200, 120, { l: 12, t: 16, r: 12, b: 20 }), { l: 12, t: 60 });
+  const wide = B.clampBox(-30, 10, 500, 40, 200, 200, 8);
+  assert.equal(wide.l, 8);
+  assert.equal(wide.t, 10);
+});
+
 test('the volume page links to the book and the book links back', () => {
   const root = path.resolve(__dirname, '..');
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -297,4 +306,6 @@ test('the volume page links to the book and the book links back', () => {
   assert.match(page, /href="\.\.\/index\.html"/);
   assert.match(page, /BTCUSDT/);
   assert.match(page, /js\/book\.js/);
+  assert.match(page, /id="hud-handle"/);
+  assert.match(page, /id="hud-reset"/);
 });
