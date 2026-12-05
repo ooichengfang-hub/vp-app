@@ -39,6 +39,22 @@
         </div>
         <div id="hud-body"></div>
       </div>
+      <div class="hud depth" id="depth">
+        <div class="hud-h" id="depth-handle" title="拖动移动，双击回到左下角">
+          <i class="grip" aria-hidden="true"></i>
+          <span>可见挂单</span>
+          <button type="button" id="depth-reset" title="回到左下角" aria-label="挂单面板回到左下角">复位</button>
+        </div>
+        <div id="depth-body">
+          <div class="row sell"><span>上方卖单</span><b id="depth-ask">—</b></div>
+          <div class="note" id="depth-ask-u">—</div>
+          <div class="row buy"><span>下方买单</span><b id="depth-bid">—</b></div>
+          <div class="note" id="depth-bid-u">—</div>
+          <div class="depth-bar" aria-hidden="true"><i id="depth-bid-bar" class="bid"></i><i id="depth-ask-bar" class="ask"></i></div>
+          <div class="row meta"><span id="depth-diff">差额 —</span><span id="depth-ratio">买/卖 —</span></div>
+          <div class="note book" id="depth-all">本地簿 —</div>
+        </div>
+      </div>
       <div id="tick" class="tick" hidden></div>
       <canvas id="ladder"></canvas>
     </section>

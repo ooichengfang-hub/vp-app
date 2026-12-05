@@ -190,6 +190,64 @@
     if (q >= 10) return q.toFixed(2);
     return q.toFixed(3);
   }
+  function fmtNotional(n) {
+    if (!(n > 0) || !Number.isFinite(n)) return '0';
+    if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+    if (n >= 1e4) {
+      const wan = n / 1e4;
+      return (wan >= 100 ? wan.toFixed(0) : wan.toFixed(1)) + '万';
+    }
+    if (n >= 100) return n.toFixed(0);
+    return n.toFixed(1);
+  }
+  function addRest(out, side, qty, price) {
+    if (!(qty > 0) || !(price > 0)) return;
+    if (side === 'ask') {
+      out.askBtc += qty;
+      out.askNotional += qty * price;
+    } else {
+      out.bidBtc += qty;
+      out.bidNotional += qty * price;
+    }
+  }
+  function emptyRest() {
+    return { askBtc: 0, bidBtc: 0, askNotional: 0, bidNotional: 0 };
+  }
+  // 可见阶梯：中间价以上只计卖单，以下只计买单。名义金额用该档价格。
+  function restingSplit(rows, midPrice) {
+    const out = emptyRest();
+    if (!rows || !(midPrice > 0)) return out;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row) continue;
+      const price = tickToPrice(row.tick);
+      if (!(price > 0)) continue;
+      if (price > midPrice) addRest(out, 'ask', row.ask, price);
+      else if (price < midPrice) addRest(out, 'bid', row.bid, price);
+      else {
+        addRest(out, 'ask', row.ask, price);
+        addRest(out, 'bid', row.bid, price);
+      }
+    }
+    return out;
+  }
+  function bookResting(book) {
+    const out = emptyRest();
+    if (!book) return out;
+    if (book.asks) for (const [tick, qty] of book.asks) addRest(out, 'ask', qty, tickToPrice(tick));
+    if (book.bids) for (const [tick, qty] of book.bids) addRest(out, 'bid', qty, tickToPrice(tick));
+    return out;
+  }
+  function restingBalance(bidBtc, askBtc) {
+    const bid = bidBtc > 0 ? bidBtc : 0;
+    const ask = askBtc > 0 ? askBtc : 0;
+    const sum = bid + ask;
+    return {
+      diff: bid - ask,
+      ratio: ask > 0 ? bid / ask : null,
+      bidShare: sum > 0 ? bid / sum : 0.5
+    };
+  }
   function groupTicks(group) {
     const g = Math.round(Number(group) / TICK);
     return g >= 1 ? g : 1;
@@ -813,7 +871,8 @@
     backoffMs: backoffMs, rowsEachSide: rowsEachSide, clampBox: clampBox, matchGroup: matchGroup, matchInterval: matchInterval,
     autoGroup: autoGroup, displayGroup: displayGroup, zoomRange: zoomRange, panRange: panRange,
     yFromPrice: yFromPrice, priceFromY: priceFromY, alignedY: alignedY, buildRangeLadder: buildRangeLadder,
-    toTick: toTick, fmtTick: fmtTick, tickToPrice: tickToPrice, fmtQty: fmtQty, groupTicks: groupTicks,
+    toTick: toTick, fmtTick: fmtTick, tickToPrice: tickToPrice, fmtQty: fmtQty, fmtNotional: fmtNotional, groupTicks: groupTicks,
+    restingSplit: restingSplit, bookResting: bookResting, restingBalance: restingBalance,
     bidBucket: bidBucket, askBucket: askBucket,
     createBook: createBook, parseDepthMessage: parseDepthMessage, pushDepth: pushDepth,
     parseSnapshot: parseSnapshot, applySnapshot: applySnapshot, bookFromLevels: bookFromLevels, bookTouch: bookTouch,
