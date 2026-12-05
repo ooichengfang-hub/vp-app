@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#101318" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f3f4f6" media="(prefers-color-scheme: light)">
+<meta name="description" content="BTCUSDT U 本位盘口：Binance 公开深度、主动成交和 K 线。只读，不能下单。">
+<link rel="icon" href="data:,">
+<title>BTCUSDT 盘口</title>
+<link rel="stylesheet" href="./css/dom.css">
+</head>
+<body>
+<div class="app">
+  <header class="bar">
+    <a class="back" href="../index.html" aria-label="返回成交量分布">分布</a>
+    <div class="brand"><b>BTCUSDT 盘口</b><span>Binance U 本位 · 只读</span></div>
+    <div class="px"><span id="last">—</span><span id="spread">价差 —</span></div>
+    <div class="seg" id="groups" role="group" aria-label="价格聚合"></div>
+    <div class="seg" id="tfs" role="group" aria-label="K线周期"></div>
+    <div class="pills">
+      <span id="st-book" class="pill" data-mode="wait" title="盘口未连接">盘口 · 未连接</span>
+      <span id="st-trade" class="pill" data-mode="wait" title="成交未连接">成交 · 未连接</span>
+      <span id="st-kline" class="pill" data-mode="wait" title="K线未连接">K线 · 未连接</span>
+    </div>
+  </header>
+  <p id="banner" class="banner" hidden>
+    <span id="banner-text"></span>
+    <button type="button" id="banner-retry">重试</button>
+  </p>
+  <main class="stage" id="stage">
+    <section class="pane ladder" aria-label="价格阶梯">
+      <div class="hud" id="hud"></div>
+      <div id="tick" class="tick" hidden></div>
+      <canvas id="ladder"></canvas>
+    </section>
+    <section class="pane chartpane">
+      <div class="chart-h">
+        <b id="chart-title">1 分钟</b>
+        <span>红 Ask 卖盘在上 · 绿 Bid 买盘在下 · 柱内是挂单量 · 右侧是近 30 秒主动成交</span>
+      </div>
+      <div id="chart"></div>
+      <p id="chart-note" class="chart-note" hidden></p>
+    </section>
+    <div id="beam" class="beam" hidden></div>
+  </main>
+</div>
+<div id="live" class="sr" aria-live="polite"></div>
+<script src="../terminal/js/vendor/lightweight-charts.standalone.production.js"></script>
+<script src="./js/book.js"></script>
+<script src="./js/app.js"></script>
+</body>
+</html>
