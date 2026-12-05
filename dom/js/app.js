@@ -60,6 +60,9 @@
     stopPartial: null,
     banner: '',
     hudKey: '',
+    depthKey: '',
+    depthAt: 0,
+    depthSnap: null,
     liveAt: 0,
     hiddenAt: 0,
     chart: null,
@@ -893,6 +896,7 @@
       ctx.textAlign = 'center';
       ctx.fillText('正在同步盘口…', w / 2, h / 2);
       $('beam').hidden = true;
+      paintDepth(now, [], null, null);
       return;
     }
     const axis = axisNow();
@@ -928,12 +932,15 @@
     }
     let maxQty = 0;
     const visible = [];
+    const onScreen = [];
     for (let i = 0; i < ladder.rows.length; i++) {
       const y = rowY(ladder.rows[i].tick);
       if (y == null || y < -40 || y > h + 40) continue;
       visible.push({ row: ladder.rows[i], y: y });
+      if (y >= 0 && y <= h) onScreen.push(ladder.rows[i]);
       maxQty = Math.max(maxQty, ladder.rows[i].bid, ladder.rows[i].ask);
     }
+    paintDepth(now, onScreen, state.midPrice, v.book);
     const priceW = Math.min(84, Math.max(64, w * 0.18));
     const tagW = w < 460 ? 118 : 156;
     const tradeW = 52;
@@ -1093,7 +1100,47 @@
       if (state.drawLayer) state.drawLayer.render();
     } catch (e) { window.__domError = String(e && e.stack || e); }
   }
+  function fmtBtc(q) {
+    if (!(q > 0)) return '0';
+    return B.fmtQty(q);
+  }
+  function paintDepth(now, rows, midPrice, book) {
+    const askEl = $('depth-ask');
+    if (!askEl) return;
+    if (now - state.depthAt < 200 && state.depthKey) return;
+    const vis = B.restingSplit(rows, midPrice);
+    const all = B.bookResting(book);
+    const bal = B.restingBalance(vis.bidBtc, vis.askBtc);
+    const key = [
+      vis.askBtc.toFixed(3), vis.bidBtc.toFixed(3),
+      Math.round(vis.askNotional), Math.round(vis.bidNotional),
+      all.askBtc.toFixed(2), all.bidBtc.toFixed(2)
+    ].join('|');
+    state.depthAt = now;
+    state.depthSnap = { vis: vis, all: all, bal: bal, mid: midPrice };
+    if (key === state.depthKey) return;
+    state.depthKey = key;
+    askEl.textContent = fmtBtc(vis.askBtc) + ' BTC';
+    $('depth-bid').textContent = fmtBtc(vis.bidBtc) + ' BTC';
+    $('depth-ask-u').textContent = '≈ ' + B.fmtNotional(vis.askNotional) + ' U';
+    $('depth-bid-u').textContent = '≈ ' + B.fmtNotional(vis.bidNotional) + ' U';
+    const bidBar = $('depth-bid-bar');
+    const askBar = $('depth-ask-bar');
+    const bar = bidBar && bidBar.parentNode;
+    const empty = !(vis.askBtc > 0) && !(vis.bidBtc > 0);
+    if (bar) bar.classList.toggle('empty', empty);
+    if (bidBar) bidBar.style.width = (bal.bidShare * 100) + '%';
+    if (askBar) askBar.style.width = ((1 - bal.bidShare) * 100) + '%';
+    const diff = $('depth-diff');
+    const signed = !(Math.abs(bal.diff) > 5e-4) ? '0' : (bal.diff > 0 ? '+' : '-') + fmtBtc(Math.abs(bal.diff));
+    diff.textContent = '差额 ' + signed;
+    diff.className = bal.diff > 5e-4 ? 'up' : bal.diff < -5e-4 ? 'dn' : '';
+    const ratio = $('depth-ratio');
+    ratio.textContent = '买/卖 ' + (bal.ratio == null ? '—' : (bal.ratio >= 100 ? '>99' : bal.ratio.toFixed(2)));
+    $('depth-all').textContent = '本地簿 卖 ' + fmtBtc(all.askBtc) + ' · 买 ' + fmtBtc(all.bidBtc);
+  }
   const HUD_POS_KEY = 'dom-hud-pos-v1';
+  const DEPTH_POS_KEY = 'dom-depth-pos-v1';
   function hudPad() {
     function n(name) {
       const v = parseFloat(cssVar(name));
@@ -1101,65 +1148,65 @@
     }
     return { l: 8 + n('--safe-l'), t: 8 + n('--safe-t'), r: 8 + n('--safe-r'), b: 8 + n('--safe-b') };
   }
-  function clampHud(left, top) {
-    const rect = $('hud').getBoundingClientRect();
-    return B.clampBox(left, top, rect.width, rect.height, window.innerWidth, window.innerHeight, hudPad());
-  }
-  function readHudPos() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(HUD_POS_KEY) || 'null');
-      if (!raw || !Number.isFinite(+raw.l) || !Number.isFinite(+raw.t)) return null;
-      return { l: +raw.l, t: +raw.t };
-    } catch (e) { return null; }
-  }
-  function writeHudPos(pos) {
-    try {
-      if (!pos) localStorage.removeItem(HUD_POS_KEY);
-      else localStorage.setItem(HUD_POS_KEY, JSON.stringify({ l: Math.round(pos.l), t: Math.round(pos.t) }));
-    } catch (e) {}
-  }
-  function placeHud(pos) {
-    const hud = $('hud');
-    if (!pos) {
-      hud.classList.remove('placed');
-      hud.style.left = '';
-      hud.style.top = '';
-      return null;
-    }
-    const next = clampHud(pos.l, pos.t);
-    hud.classList.add('placed');
-    hud.style.left = next.l + 'px';
-    hud.style.top = next.t + 'px';
-    return next;
-  }
-  function resetHud() {
-    writeHudPos(null);
-    placeHud(null);
-  }
-  function settleHud() {
-    const hud = $('hud');
-    if (!hud.classList.contains('placed')) return;
-    const rect = hud.getBoundingClientRect();
-    const next = clampHud(rect.left, rect.top);
-    hud.style.left = next.l + 'px';
-    hud.style.top = next.t + 'px';
-    writeHudPos(next);
-  }
-  function bindHudDrag() {
-    const handle = $('hud-handle');
-    const reset = $('hud-reset');
+  let settleHud = function () {};
+  function bindPanel(panelId, handleId, resetId, storageKey) {
+    const panel = $(panelId);
+    const handle = $(handleId);
+    const reset = $(resetId);
     let drag = null;
     let lastTap = 0;
+    function clamp(left, top) {
+      const rect = panel.getBoundingClientRect();
+      return B.clampBox(left, top, rect.width, rect.height, window.innerWidth, window.innerHeight, hudPad());
+    }
+    function readPos() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(storageKey) || 'null');
+        if (!raw || !Number.isFinite(+raw.l) || !Number.isFinite(+raw.t)) return null;
+        return { l: +raw.l, t: +raw.t };
+      } catch (e) { return null; }
+    }
+    function writePos(pos) {
+      try {
+        if (!pos) localStorage.removeItem(storageKey);
+        else localStorage.setItem(storageKey, JSON.stringify({ l: Math.round(pos.l), t: Math.round(pos.t) }));
+      } catch (e) {}
+    }
+    function place(pos) {
+      if (!pos) {
+        panel.classList.remove('placed');
+        panel.style.left = '';
+        panel.style.top = '';
+        return null;
+      }
+      const next = clamp(pos.l, pos.t);
+      panel.classList.add('placed');
+      panel.style.left = next.l + 'px';
+      panel.style.top = next.t + 'px';
+      return next;
+    }
+    function resetPanel() {
+      writePos(null);
+      place(null);
+    }
+    function settle() {
+      if (!panel.classList.contains('placed')) return;
+      const rect = panel.getBoundingClientRect();
+      const next = clamp(rect.left, rect.top);
+      panel.style.left = next.l + 'px';
+      panel.style.top = next.t + 'px';
+      writePos(next);
+    }
     reset.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
     reset.addEventListener('click', function (e) {
       e.preventDefault();
       e.stopPropagation();
-      resetHud();
+      resetPanel();
     });
     handle.addEventListener('pointerdown', function (e) {
       if (e.button != null && e.button !== 0) return;
-      if (e.target && e.target.closest && e.target.closest('#hud-reset')) return;
-      const rect = $('hud').getBoundingClientRect();
+      if (e.target && e.target.closest && e.target.closest('#' + resetId)) return;
+      const rect = panel.getBoundingClientRect();
       drag = {
         id: e.pointerId,
         dx: e.clientX - rect.left,
@@ -1174,45 +1221,50 @@
       if (!drag || e.pointerId !== drag.id) return;
       if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 6) drag.moved = true;
       if (!drag.moved) return;
-      const hud = $('hud');
-      hud.classList.add('dragging');
-      const next = clampHud(e.clientX - drag.dx, e.clientY - drag.dy);
-      hud.classList.add('placed');
-      hud.style.left = next.l + 'px';
-      hud.style.top = next.t + 'px';
+      panel.classList.add('dragging');
+      const next = clamp(e.clientX - drag.dx, e.clientY - drag.dy);
+      panel.classList.add('placed');
+      panel.style.left = next.l + 'px';
+      panel.style.top = next.t + 'px';
       if (e.cancelable) e.preventDefault();
     });
     function endDrag(e) {
       if (!drag || e.pointerId !== drag.id) return;
       const moved = drag.moved;
       drag = null;
-      $('hud').classList.remove('dragging');
+      panel.classList.remove('dragging');
       try { handle.releasePointerCapture(e.pointerId); } catch (err) {}
       if (moved) {
-        const rect = $('hud').getBoundingClientRect();
-        writeHudPos(clampHud(rect.left, rect.top));
+        const rect = panel.getBoundingClientRect();
+        writePos(clamp(rect.left, rect.top));
         return;
       }
-      const now = Date.now();
-      if (now - lastTap < 320) {
+      const t = Date.now();
+      if (t - lastTap < 320) {
         lastTap = 0;
-        resetHud();
-      } else lastTap = now;
+        resetPanel();
+      } else lastTap = t;
     }
     handle.addEventListener('pointerup', endDrag);
     handle.addEventListener('pointercancel', function (e) {
       if (!drag || e.pointerId !== drag.id) return;
       const moved = drag.moved;
       drag = null;
-      $('hud').classList.remove('dragging');
+      panel.classList.remove('dragging');
       if (!moved) return;
-      const rect = $('hud').getBoundingClientRect();
-      writeHudPos(clampHud(rect.left, rect.top));
+      const rect = panel.getBoundingClientRect();
+      writePos(clamp(rect.left, rect.top));
     });
-    window.addEventListener('resize', settleHud);
-    if (window.visualViewport) window.visualViewport.addEventListener('resize', settleHud);
-    const saved = readHudPos();
-    if (saved) placeHud(saved);
+    window.addEventListener('resize', settle);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', settle);
+    const saved = readPos();
+    if (saved) place(saved);
+    return { settle: settle };
+  }
+  function bindHudDrag() {
+    const hud = bindPanel('hud', 'hud-handle', 'hud-reset', HUD_POS_KEY);
+    bindPanel('depth', 'depth-handle', 'depth-reset', DEPTH_POS_KEY);
+    settleHud = hud.settle;
   }
   function boot() {
     loadPrefs();
@@ -1273,6 +1325,22 @@
       group: state.group,
       interval: state.interval,
       error: window.__domError || ''
+    };
+  };
+  window.__depthStatus = function () {
+    const snap = state.depthSnap;
+    if (!snap) return null;
+    return {
+      askBtc: snap.vis.askBtc,
+      bidBtc: snap.vis.bidBtc,
+      askU: snap.vis.askNotional,
+      bidU: snap.vis.bidNotional,
+      diff: snap.bal.diff,
+      ratio: snap.bal.ratio,
+      bookAsk: snap.all.askBtc,
+      bookBid: snap.all.bidBtc,
+      text: $('depth-ask') ? $('depth-ask').textContent : '',
+      all: $('depth-all') ? $('depth-all').textContent : ''
     };
   };
 
