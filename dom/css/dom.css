@@ -18,6 +18,9 @@
   --amber: #b86e00;
   --amber-bg: rgba(255, 159, 10, .16);
   --flash: rgba(255, 196, 64, .42);
+  --vp-poc: #0071e3;
+  --vp-va: #3c3c43;
+  --vp-rgb: 88, 88, 96;
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
@@ -43,6 +46,9 @@
     --best-ask: rgba(255, 77, 87, .16);
     --best-bid: rgba(32, 201, 151, .16);
     --beam: #9aefff;
+    --vp-poc: #0a84ff;
+    --vp-va: #d2d2da;
+    --vp-rgb: 168, 168, 176;
     --beam-glow: rgba(154, 239, 255, .7);
     --amber: #ffc14d;
     --amber-bg: rgba(255, 193, 77, .14);
@@ -145,7 +151,7 @@ button { background: none; border: 0; cursor: pointer; }
 }
 .pane { min-width: 0; min-height: 0; position: relative; }
 .ladder { background: var(--bg); }
-#ladder { width: 100%; height: 100%; display: block; }
+#ladder { width: 100%; height: 100%; display: block; touch-action: none; }
 .hud {
   position: absolute;
   z-index: 3;
@@ -256,7 +262,48 @@ button { background: none; border: 0; cursor: pointer; }
 }
 .chart-h b { font-size: 13px; flex: none; }
 .chart-h span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#chart { flex: 1; min-height: 160px; }
+.drawbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  padding: 4px 8px 6px;
+}
+.drawbar button {
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: var(--seg);
+  font-size: 12px;
+  font-weight: 650;
+  flex: none;
+}
+.drawbar button[aria-pressed="true"] { background: var(--seg-on); box-shadow: inset 0 0 0 1.5px var(--accent, var(--beam)); }
+.drawbar .swatch {
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+.drawbar .swatch[aria-pressed="true"] { border-color: var(--text); }
+.vp-rows { display: inline-flex; align-items: center; gap: 2px; }
+.vp-rows button { min-width: 28px; padding: 0 6px; }
+.vp-rows span { min-width: 34px; text-align: center; font-size: 12px; color: var(--sub); font-variant-numeric: tabular-nums; }
+.chart-wrap { position: relative; flex: 1; min-height: 160px; }
+#chart { position: absolute; inset: 0; }
+.draw-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  touch-action: none;
+}
+.draw-layer.on { pointer-events: auto; cursor: crosshair; }
 .beam {
   position: absolute;
   left: 0;
@@ -286,6 +333,7 @@ button { background: none; border: 0; cursor: pointer; }
   .beam { display: none !important; }
   .brand span { display: none; }
   .chart-h span { white-space: normal; }
+  .drawbar { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   #last { font-size: 18px; }
   .bar { flex-wrap: wrap; gap: 8px; overflow: visible; }
   .pills { flex: 1 0 100%; margin-left: 0; }

@@ -298,6 +298,37 @@ test('a dragged panel stays inside the viewport and can sit on the margin', () =
   assert.equal(wide.t, 10);
 });
 
+test('price zoom keeps the anchor and the ladder shares the chart Y', () => {
+  assert.equal(B.matchGroup(0), 0);
+  assert.equal(B.matchGroup('auto'), 0);
+  assert.equal(B.matchGroup(1), 1);
+  assert.equal(B.autoGroup(1, 16), 50);
+  assert.equal(B.autoGroup(0.01, 16), 1);
+  assert.equal(B.displayGroup(0, 0.01, 16), 1);
+  assert.equal(B.displayGroup(0.1, 1, 16), 50);
+  assert.equal(B.displayGroup(50, 0.01, 16), 50);
+  const zoom = B.zoomRange(100, 200, 150, 0.5);
+  assert.ok(Math.abs(zoom.min - 125) < 1e-9);
+  assert.ok(Math.abs(zoom.max - 175) < 1e-9);
+  assert.equal(B.zoomRange(100, 200, 150, 0.5).min > 0, true);
+  const tiny = B.zoomRange(100, 101, 100.5, 0.01, { minSpan: 1 });
+  assert.ok(Math.abs((tiny.max - tiny.min) - 1) < 1e-9);
+  const pan = B.panRange(100, 140, 10);
+  assert.deepEqual(pan, { min: 110, max: 150 });
+  assert.equal(B.panRange(1, 2, -5), null);
+  assert.equal(B.yFromPrice(200, 200, 100, 200), 0);
+  assert.equal(B.yFromPrice(150, 200, 100, 200), 100);
+  assert.equal(B.priceFromY(100, 200, 100, 200), 150);
+  assert.equal(B.alignedY(40, 300, 80), 260);
+  const book = B.createBook();
+  book.bids.set(B.toTick('100'), 2);
+  book.asks.set(B.toTick('100.2'), 3);
+  const rows = B.buildRangeLadder(book, 0.1, 100.5, 99.6);
+  assert.ok(rows.rows.length >= 3);
+  assert.ok(rows.rows[0].tick > rows.rows[rows.rows.length - 1].tick);
+  assert.ok(rows.rows.some((r) => r.bestAsk && r.ask === 3));
+});
+
 test('the volume page links to the book and the book links back', () => {
   const root = path.resolve(__dirname, '..');
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');

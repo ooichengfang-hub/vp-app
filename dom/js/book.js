@@ -81,9 +81,60 @@
     return 20;
   }
   function matchGroup(v) {
+    if (v === 0 || v === '0' || v === 'auto') return 0;
     const n = Number(v);
+    if (!Number.isFinite(n) || n === 0) return 0;
     for (let i = 0; i < GROUPS.length; i++) if (Math.abs(GROUPS[i] - n) < 1e-9) return GROUPS[i];
-    return GROUPS[0];
+    return 0;
+  }
+  function autoGroup(pricePerPx, minPx) {
+    const gap = (minPx > 0 ? minPx : 16) * Math.abs(Number(pricePerPx) || 0);
+    if (!(gap > 0)) return GROUPS[0];
+    for (let i = 0; i < GROUPS.length; i++) if (GROUPS[i] + 1e-9 >= gap) return GROUPS[i];
+    return GROUPS[GROUPS.length - 1];
+  }
+  function displayGroup(manual, pricePerPx, minPx) {
+    const auto = autoGroup(pricePerPx, minPx);
+    if (!(Number(manual) > 0)) return auto;
+    return manual + 1e-9 >= auto ? manual : auto;
+  }
+  function zoomRange(min, max, anchor, factor, limits) {
+    if (!(max > min) || !(factor > 0) || !Number.isFinite(anchor)) return null;
+    let nMin = anchor + (min - anchor) * factor;
+    let nMax = anchor + (max - anchor) * factor;
+    let span = nMax - nMin;
+    const minSpan = limits && limits.minSpan > 0 ? limits.minSpan : 0.5;
+    const maxSpan = limits && limits.maxSpan > 0 ? limits.maxSpan : 1e9;
+    if (span < minSpan) {
+      const mid = (nMin + nMax) / 2;
+      nMin = mid - minSpan / 2;
+      nMax = mid + minSpan / 2;
+    } else if (span > maxSpan) {
+      const mid = (nMin + nMax) / 2;
+      nMin = mid - maxSpan / 2;
+      nMax = mid + maxSpan / 2;
+    }
+    if (!(nMax > nMin) || !(nMin > 0)) return null;
+    return { min: nMin, max: nMax };
+  }
+  function panRange(min, max, delta) {
+    if (!(max > min) || !Number.isFinite(delta)) return null;
+    const nMin = min + delta;
+    const nMax = max + delta;
+    if (!(nMin > 0)) return null;
+    return { min: nMin, max: nMax };
+  }
+  function yFromPrice(price, height, min, max) {
+    if (!(height > 0) || !(max > min) || !Number.isFinite(price)) return null;
+    return (max - price) / (max - min) * height;
+  }
+  function priceFromY(y, height, min, max) {
+    if (!(height > 0) || !(max > min) || !Number.isFinite(y)) return null;
+    return max - (y / height) * (max - min);
+  }
+  function alignedY(chartLocalY, chartTop, ladderTop) {
+    if (!Number.isFinite(chartLocalY) || !Number.isFinite(chartTop) || !Number.isFinite(ladderTop)) return null;
+    return chartLocalY + chartTop - ladderTop;
   }
   function matchInterval(v) {
     return INTERVALS.indexOf(v) >= 0 ? v : '1m';
@@ -363,6 +414,49 @@
       groupTicks: g,
       eachSide: sides,
       anchor: anchor,
+      bestBidTick: touch.bidTick,
+      bestAskTick: touch.askTick,
+      bestBidQty: touch.bidQty,
+      bestAskQty: touch.askQty,
+      bestBidBucket: bidB,
+      bestAskBucket: askB,
+      spreadTicks: touch.spreadTicks,
+      midTick: (touch.bidTick + touch.askTick) / 2
+    };
+  }
+  function buildRangeLadder(book, group, priceHi, priceLo) {
+    const g = groupTicks(group);
+    const touch = bookTouch(book);
+    if (!touch || !(priceHi > priceLo)) return null;
+    const hiTick = Math.ceil(Math.round(priceHi / TICK) / g) * g;
+    const loTick = Math.floor(Math.round(priceLo / TICK) / g) * g;
+    let top = hiTick;
+    let bot = loTick;
+    const maxRows = 140;
+    if (top < bot) return null;
+    if ((top - bot) / g + 1 > maxRows) {
+      const mid = Math.round(((touch.bidTick + touch.askTick) / 2) / g) * g;
+      const half = Math.floor(maxRows / 2) * g;
+      top = mid + half;
+      bot = mid - half;
+    }
+    const bidB = bidBucket(touch.bidTick, g);
+    const askB = askBucket(touch.askTick, g);
+    const bids = aggregate(book.bids, g, 'bid');
+    const asks = aggregate(book.asks, g, 'ask');
+    const rows = [];
+    for (let tick = top; tick >= bot; tick -= g) {
+      rows.push({
+        tick: tick,
+        bid: bids.get(tick) || 0,
+        ask: asks.get(tick) || 0,
+        bestBid: tick === bidB,
+        bestAsk: tick === askB
+      });
+    }
+    return {
+      rows: rows,
+      groupTicks: g,
       bestBidTick: touch.bidTick,
       bestAskTick: touch.askTick,
       bestBidQty: touch.bidQty,
@@ -717,6 +811,8 @@
     depthRestUrl: depthRestUrl, klineRestUrl: klineRestUrl, depthWsUrl: depthWsUrl,
     partialWsUrl: partialWsUrl, tradeWsUrl: tradeWsUrl, klineWsUrl: klineWsUrl,
     backoffMs: backoffMs, rowsEachSide: rowsEachSide, clampBox: clampBox, matchGroup: matchGroup, matchInterval: matchInterval,
+    autoGroup: autoGroup, displayGroup: displayGroup, zoomRange: zoomRange, panRange: panRange,
+    yFromPrice: yFromPrice, priceFromY: priceFromY, alignedY: alignedY, buildRangeLadder: buildRangeLadder,
     toTick: toTick, fmtTick: fmtTick, tickToPrice: tickToPrice, fmtQty: fmtQty, groupTicks: groupTicks,
     bidBucket: bidBucket, askBucket: askBucket,
     createBook: createBook, parseDepthMessage: parseDepthMessage, pushDepth: pushDepth,

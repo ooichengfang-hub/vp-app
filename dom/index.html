@@ -47,7 +47,11 @@
         <b id="chart-title">1 分钟</b>
         <span>红 Ask 卖盘在上 · 绿 Bid 买盘在下 · 柱内是挂单量 · 右侧是近 30 秒主动成交</span>
       </div>
-      <div id="chart"></div>
+      <div class="drawbar" id="drawbar" role="toolbar" aria-label="画线"></div>
+      <div class="chart-wrap" id="chart-wrap">
+        <div id="chart"></div>
+        <canvas id="draw-layer" class="draw-layer"></canvas>
+      </div>
       <p id="chart-note" class="chart-note" hidden></p>
     </section>
     <div id="beam" class="beam" hidden></div>
@@ -56,6 +60,8 @@
 <div id="live" class="sr" aria-live="polite"></div>
 <script src="../terminal/js/vendor/lightweight-charts.standalone.production.js"></script>
 <script src="./js/book.js"></script>
+<script src="./js/drawings.js"></script>
+<script src="./js/drawlayer.js"></script>
 <script src="./js/app.js"></script>
 </body>
 </html>

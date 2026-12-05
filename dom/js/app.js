@@ -17,7 +17,13 @@
   const shown = new Map();
 
   const state = {
-    group: 0.1,
+    group: 0,
+    viewGroup: 0.1,
+    priceUser: false,
+    priceHalf: 0,
+    priceSpan: null,
+    writingRange: false,
+    scaleGesture: false,
     interval: '1m',
     book: B.createBook(),
     partial: null,
@@ -333,7 +339,7 @@
         if (v.book) B.absorbOnTrade(state.absorb, tr, v.book, state.group, now);
         const tick = B.toTick(tr.price);
         if (tick != null) {
-          const g = B.groupTicks(state.group);
+          const g = B.groupTicks(state.viewGroup || 0.1);
           const side = tr.side === 'buy' ? 'ask' : 'bid';
           const bucket = side === 'ask' ? B.askBucket(tick, g) : B.bidBucket(tick, g);
           state.flashes.set(side + ':' + bucket, now);
@@ -361,10 +367,11 @@
       const chart = LW.createChart(node, {
         layout: { background: { color: cssVar('--bg') || '#0c0e12' }, textColor: cssVar('--sub') || '#9aa3b2', fontFamily: '-apple-system, "PingFang SC", sans-serif', fontSize: 11 },
         grid: { vertLines: { color: cssVar('--grid') }, horzLines: { color: cssVar('--grid') } },
-        rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.22 } },
+        rightPriceScale: { borderVisible: false, autoScale: true, scaleMargins: { top: 0.06, bottom: 0.22 } },
         timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 5, barSpacing: 7 },
         crosshair: { mode: LW.CrosshairMode ? LW.CrosshairMode.Normal : 0 },
-        handleScroll: { vertTouchDrag: false, horzTouchDrag: true },
+        handleScroll: { vertTouchDrag: false, horzTouchDrag: true, mouseWheel: true, pressedMouseMove: true },
+        handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: false } },
         localization: { locale: 'zh-CN', timeFormatter: clock }
       });
       const candle = chart.addCandlestickSeries({
@@ -375,12 +382,10 @@
         wickDownColor: cssVar('--ask'),
         priceFormat: { type: 'price', precision: 1, minMove: 0.1 },
         autoscaleInfoProvider: function (original) {
-          const base = original ? original() : null;
-          const mid = state.midPrice;
-          if (!(mid > 0)) return base;
-          let half = 18;
-          if (base && base.priceRange) half = Math.max(half, (base.priceRange.maxValue - base.priceRange.minValue) / 2);
-          return { priceRange: { minValue: mid - half, maxValue: mid + half } };
+          if (state.priceSpan && state.priceSpan.max > state.priceSpan.min) {
+            return { priceRange: { minValue: state.priceSpan.min, maxValue: state.priceSpan.max } };
+          }
+          return original ? original() : null;
         }
       });
       const volume = chart.addHistogramSeries({
@@ -401,6 +406,16 @@
       state.chart = chart;
       state.candle = candle;
       state.volume = volume;
+      if (window.DOM_DRAW && $('draw-layer') && $('drawbar')) {
+        state.drawLayer = window.DOM_DRAW.attach({
+          chart: chart,
+          series: candle,
+          host: $('chart-wrap') || node,
+          canvas: $('draw-layer'),
+          bar: $('drawbar'),
+          getBars: function () { return state.bars; }
+        });
+      }
     } catch (e) {
       window.__domError = String(e && e.stack || e);
       node.appendChild(el('p', '', 'K 线没有建起来'));
@@ -496,20 +511,23 @@
     state.prevAt = now;
     B.pushPrice(state.prices, touch, now);
     state.midPrice = (touch.bidTick + touch.askTick) / 20;
-    B.absorbOnBook(state.absorb, v.book, state.group, now);
+    B.absorbOnBook(state.absorb, v.book, state.viewGroup || 0.1, now);
   }
 
   function paintControls() {
     const groups = $('groups');
     groups.replaceChildren();
-    B.GROUPS.forEach(function (g) {
-      const b = el('button', '', String(g));
+    [{ v: 0, label: '自动', tip: '按右边价格轴自动聚合，和K线同一条竖轴' }].concat(B.GROUPS.map(function (g) {
+      return { v: g, label: String(g), tip: '按 ' + g + ' USDT 聚合' };
+    })).forEach(function (opt) {
+      const b = el('button', '', opt.label);
       b.type = 'button';
-      b.title = '按 ' + g + ' USDT 聚合';
-      b.setAttribute('aria-pressed', String(Math.abs(g - state.group) < 1e-9));
+      b.title = opt.tip;
+      const on = opt.v === 0 ? state.group === 0 : Math.abs(opt.v - state.group) < 1e-9;
+      b.setAttribute('aria-pressed', String(on));
       b.addEventListener('click', function () {
-        if (Math.abs(g - state.group) < 1e-9) return;
-        state.group = g;
+        if (on) return;
+        state.group = opt.v;
         B.resetAbsorb(state.absorb);
         savePrefs();
         paintControls();
@@ -683,7 +701,170 @@
     return parts.join(' ');
   }
 
+  function readRange() {
+    return state.priceSpan && state.priceSpan.max > state.priceSpan.min ? state.priceSpan : null;
+  }
+  function writeRange(min, max) {
+    if (!state.chart || !(max > min) || !(min > 0)) return;
+    const prev = state.priceSpan;
+    if (prev && Math.abs(prev.min - min) < 0.02 && Math.abs(prev.max - max) < 0.02) return;
+    state.priceSpan = { min: min, max: max };
+    try { state.chart.priceScale('right').applyOptions({ autoScale: true }); } catch (e) {}
+  }
+  function ensureRange() {
+    if (!state.candle || !(state.midPrice > 0) || state.priceUser) return;
+    const half = state.priceHalf > 1 ? state.priceHalf : Math.max(20, state.midPrice * 0.0016);
+    writeRange(state.midPrice - half, state.midPrice + half);
+  }
+  function axisNow() {
+    const r = readRange();
+    if (!r || !state.candle) return null;
+    let yMin = null;
+    let yMax = null;
+    try {
+      yMin = state.candle.priceToCoordinate(r.min);
+      yMax = state.candle.priceToCoordinate(r.max);
+    } catch (e) {}
+    const chart = $('chart').getBoundingClientRect();
+    const ladder = $('ladder').getBoundingClientRect();
+    const stacked = stackedQuery.matches;
+    const height = Math.max(1, ladder.height);
+    return {
+      range: r,
+      stacked: stacked,
+      priceToY: function (price) {
+        if (stacked || yMin == null || yMax == null || yMin === yMax) return B.yFromPrice(price, height, r.min, r.max);
+        const cy = yMin + (price - r.min) * (yMax - yMin) / (r.max - r.min);
+        return B.alignedY(cy, chart.top, ladder.top);
+      },
+      yToPrice: function (y) {
+        if (stacked || yMin == null || yMax == null || yMin === yMax) return B.priceFromY(y, height, r.min, r.max);
+        const cy = y - chart.top + ladder.top;
+        return r.min + (cy - yMin) * (r.max - r.min) / (yMax - yMin);
+      }
+    };
+  }
+  function zoomAt(price, factor) {
+    const r = readRange();
+    if (!r || !Number.isFinite(price)) return;
+    const next = B.zoomRange(r.min, r.max, price, factor, {
+      minSpan: 1,
+      maxSpan: Math.max(80, (state.midPrice || price) * 0.08)
+    });
+    if (!next) return;
+    state.priceUser = true;
+    state.priceHalf = (next.max - next.min) / 2;
+    writeRange(next.min, next.max);
+  }
+  function panBy(delta) {
+    const r = readRange();
+    if (!r) return;
+    const next = B.panRange(r.min, r.max, delta);
+    if (!next) return;
+    state.priceUser = true;
+    state.priceHalf = (next.max - next.min) / 2;
+    writeRange(next.min, next.max);
+  }
+  function bindScale() {
+    const canvas = $('ladder');
+    const pointers = new Map();
+    let pan = null;
+    let pinch = null;
+    canvas.title = '滚轮或双指缩放价格，上下拖动平移。双击回到现价。和右侧K线共用一条价格轴。';
+    canvas.style.touchAction = 'none';
+    canvas.addEventListener('wheel', function (e) {
+      const axis = axisNow();
+      if (!axis) return;
+      e.preventDefault();
+      zoomAt(axis.yToPrice(e.offsetY), Math.exp(e.deltaY * 0.0011));
+    }, { passive: false });
+    canvas.addEventListener('pointerdown', function (e) {
+      if (e.button != null && e.button !== 0) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size >= 2) {
+        pan = null;
+        const pts = Array.from(pointers.values());
+        pinch = { dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1, range: readRange() };
+      } else {
+        pan = { y: e.clientY, range: readRange(), moved: false };
+      }
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    canvas.addEventListener('pointermove', function (e) {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size >= 2 && pinch && pinch.range) {
+        const pts = Array.from(pointers.values());
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (pinch.dist > 12 && dist > 12) {
+          const rect = canvas.getBoundingClientRect();
+          const y = (pts[0].y + pts[1].y) / 2 - rect.top;
+          const axis = axisNow();
+          zoomAt(axis ? axis.yToPrice(y) : (pinch.range.min + pinch.range.max) / 2, pinch.dist / dist);
+          pinch.dist = dist;
+          pinch.range = readRange();
+        }
+        return;
+      }
+      if (!pan || !pan.range || pointers.size !== 1) return;
+      const dy = e.clientY - pan.y;
+      if (!pan.moved && Math.abs(dy) < 5) return;
+      pan.moved = true;
+      const rect = canvas.getBoundingClientRect();
+      const span = pan.range.max - pan.range.min;
+      panBy(dy / Math.max(1, rect.height) * span);
+      pan.y = e.clientY;
+      pan.range = readRange() || pan.range;
+    });
+    function endPointer(e) {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) pinch = null;
+      if (pointers.size === 0) pan = null;
+    }
+    canvas.addEventListener('pointerup', endPointer);
+    canvas.addEventListener('pointercancel', endPointer);
+    canvas.addEventListener('dblclick', function () {
+      state.priceUser = false;
+      state.priceHalf = 0;
+      ensureRange();
+    });
+    const chartHost = $('chart-wrap') || $('chart');
+    let axisDrag = null;
+    chartHost.addEventListener('wheel', function (e) {
+      const box = $('chart').getBoundingClientRect();
+      const onAxis = e.clientX > box.right - 76;
+      if (!onAxis && !e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const localY = e.clientY - box.top;
+      let price = state.midPrice;
+      try {
+        const v = state.candle && state.candle.coordinateToPrice(localY);
+        if (Number.isFinite(v)) price = v;
+      } catch (err) {}
+      zoomAt(price, Math.exp(e.deltaY * 0.0011));
+    }, { passive: false, capture: true });
+    chartHost.addEventListener('pointerdown', function (e) {
+      const box = $('chart').getBoundingClientRect();
+      if (e.clientX <= box.right - 76) return;
+      if (e.button != null && e.button !== 0) return;
+      axisDrag = { y: e.clientY, range: readRange() };
+      state.priceUser = true;
+    });
+    chartHost.addEventListener('pointermove', function (e) {
+      if (!axisDrag || !axisDrag.range) return;
+      const box = $('chart').getBoundingClientRect();
+      const span = axisDrag.range.max - axisDrag.range.min;
+      const next = B.panRange(axisDrag.range.min, axisDrag.range.max, (e.clientY - axisDrag.y) / Math.max(1, box.height) * span);
+      if (!next) return;
+      state.priceHalf = (next.max - next.min) / 2;
+      writeRange(next.min, next.max);
+    });
+    chartHost.addEventListener('pointerup', function () { axisDrag = null; });
+    chartHost.addEventListener('pointercancel', function () { axisDrag = null; });
+  }
   function draw() {
+    ensureRange();
     const now = Date.now();
     renderHud(now);
     syncPriceLine();
@@ -714,43 +895,74 @@
       $('beam').hidden = true;
       return;
     }
-    const ladder = B.buildLadder(v.book, state.group, B.rowsEachSide(h));
-    if (!ladder) return;
-    const buckets = B.tapeByBucket(state.tape, state.group, now);
+    const axis = axisNow();
+    let ladder = null;
+    let group = state.viewGroup || 0.1;
+    if (axis) {
+      const pTop = axis.yToPrice(-12);
+      const pBot = axis.yToPrice(h + 12);
+      const span = Math.abs((pTop || 0) - (pBot || 0));
+      const perPx = h > 0 ? span / h : 1;
+      group = B.displayGroup(state.group, perPx, 16);
+      if (Math.abs(group - (state.viewGroup || 0)) > 1e-9) {
+        state.viewGroup = group;
+        B.resetAbsorb(state.absorb);
+      }
+      if (pTop != null && pBot != null) ladder = B.buildRangeLadder(v.book, group, Math.max(pTop, pBot), Math.min(pTop, pBot));
+    }
+    if (!ladder) {
+      ladder = B.buildLadder(v.book, group, B.rowsEachSide(h));
+      if (!ladder) return;
+    }
+    const buckets = B.tapeByBucket(state.tape, group, now);
     const linkY = alignBeam();
+    function rowY(tick) {
+      const price = B.tickToPrice(tick);
+      if (axis) {
+        const y = axis.priceToY(price);
+        if (y != null && Number.isFinite(y)) return y;
+      }
+      if (linkY == null) return h / 2;
+      const gStep = ladder.groupTicks || 1;
+      return linkY - ((tick - ladder.midTick) / gStep) * 18;
+    }
     let maxQty = 0;
-    for (let i = 0; i < ladder.rows.length; i++) maxQty = Math.max(maxQty, ladder.rows[i].bid, ladder.rows[i].ask);
-    const rowH = Math.max(15, Math.min(24, (h - 8) / Math.max(1, ladder.eachSide * 2)));
-    const dividerY = linkY == null ? h / 2 : linkY;
-    const gStep = ladder.groupTicks || 1;
-    const midTick = ladder.midTick;
-    function rowY(tick) { return dividerY - ((tick - midTick) / gStep) * rowH; }
+    const visible = [];
+    for (let i = 0; i < ladder.rows.length; i++) {
+      const y = rowY(ladder.rows[i].tick);
+      if (y == null || y < -40 || y > h + 40) continue;
+      visible.push({ row: ladder.rows[i], y: y });
+      maxQty = Math.max(maxQty, ladder.rows[i].bid, ladder.rows[i].ask);
+    }
     const priceW = Math.min(84, Math.max(64, w * 0.18));
     const tagW = w < 460 ? 118 : 156;
     const tradeW = 52;
     const barX = priceW + 8;
     const barMax = Math.max(28, w - barX - tradeW - tagW - 12);
 
-    for (let i = 0; i < ladder.rows.length; i++) {
-      const row = ladder.rows[i];
-      const y = rowY(row.tick);
-      if (y < -rowH || y > h + rowH) continue;
-      const dist = Math.abs(row.tick - midTick) / gStep;
-      const fade = (row.bestBid || row.bestAsk) ? 1 : Math.max(0.5, 1 - dist / (ladder.eachSide * 1.7));
+    const midPx = state.midPrice ? B.tickToPrice(Math.round(state.midPrice / B.TICK)) : null;
+    for (let i = 0; i < visible.length; i++) {
+      const row = visible[i].row;
+      const y = visible[i].y;
+      const next = visible[i + 1];
+      const rowH = next ? Math.abs(next.y - y) : 18;
+      const band = Math.max(8, Math.min(rowH * 0.86, 26));
+      const dist = midPx ? Math.abs(B.tickToPrice(row.tick) - midPx) : 0;
+      const fade = (row.bestBid || row.bestAsk) ? 1 : Math.max(0.45, 1 - dist / Math.max(40, (axis && axis.range ? (axis.range.max - axis.range.min) : 80)));
       ctx.globalAlpha = fade;
       if (row.bestAsk || row.bestBid) {
         ctx.fillStyle = row.bestAsk && row.bestBid ? c.grid : row.bestAsk ? c.bestAsk : c.bestBid;
-        ctx.fillRect(0, y - rowH / 2, w, rowH);
+        ctx.fillRect(0, y - band / 2, w, band);
       }
       const askFlash = flashAlpha('ask:' + row.tick, now);
       const bidFlash = flashAlpha('bid:' + row.tick, now);
       if (askFlash || bidFlash) {
         ctx.fillStyle = c.flash;
         ctx.globalAlpha = Math.max(askFlash, bidFlash) * 0.85;
-        ctx.fillRect(barX, y - rowH / 2 + 1, barMax, rowH - 2);
+        ctx.fillRect(barX, y - band / 2 + 1, barMax, band - 2);
         ctx.globalAlpha = fade;
       }
-      drawSide(ctx, c, row, y, rowH, barX, barMax, maxQty);
+      drawSide(ctx, c, row, y, band, barX, barMax, maxQty);
       ctx.fillStyle = row.bestAsk && !(row.bestBid && row.bid > row.ask) ? c.ask : row.bid > 0 || row.bestBid ? c.bid : c.sub;
       if (row.bestAsk && row.bestBid) ctx.fillStyle = c.text;
       ctx.font = (row.bestBid || row.bestAsk) ? FONT_B : FONT;
@@ -776,24 +988,47 @@
       ctx.globalAlpha = 1;
     }
 
-    ctx.save();
-    ctx.strokeStyle = c.beam;
-    ctx.globalAlpha = linkY == null ? 1 : 0.9;
-    ctx.lineWidth = linkY == null ? 1.5 : 1;
-    ctx.shadowColor = c.beam;
-    ctx.shadowBlur = reduceMotion || linkY != null ? 0 : 10;
-    ctx.beginPath();
-    ctx.moveTo(0, dividerY);
-    ctx.lineTo(w, dividerY);
-    ctx.stroke();
-    ctx.restore();
+    const beamY = state.midPrice && axis ? axis.priceToY(state.midPrice) : linkY;
+    if (beamY != null && stackedQuery.matches) {
+      ctx.save();
+      ctx.strokeStyle = c.beam;
+      ctx.lineWidth = 1.5;
+      ctx.shadowColor = c.beam;
+      ctx.shadowBlur = reduceMotion ? 0 : 10;
+      ctx.beginPath();
+      ctx.moveTo(0, beamY);
+      ctx.lineTo(w, beamY);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (axis && state.candle && state.midPrice) {
+      const chartBox = $('chart').getBoundingClientRect();
+      const ladderBox = canvas.getBoundingClientRect();
+      let chartLocal = null;
+      try { chartLocal = state.candle.priceToCoordinate(state.midPrice); } catch (e) { chartLocal = null; }
+      let yEdge = null;
+      try { yEdge = { lo: state.candle.priceToCoordinate(axis.range.min), hi: state.candle.priceToCoordinate(axis.range.max) }; } catch (e2) { yEdge = null; }
+      window.__scaleDebug = {
+        min: axis.range.min,
+        max: axis.range.max,
+        group: group,
+        stacked: !!axis.stacked,
+        mid: state.midPrice,
+        yEdge: yEdge,
+        beamY: beamY,
+        ladderMid: beamY == null ? null : ladderBox.top + beamY,
+        chartMid: chartLocal == null ? null : chartBox.top + chartLocal,
+        chartTop: chartBox.top,
+        ladderTop: ladderBox.top
+      };
+    }
     state.eaten = state.eaten.filter(function (mark) { return mark.until > now; });
     for (let i = 0; i < state.eaten.length; i++) {
       const mark = state.eaten[i];
       const bucket = mark.side === 'ask' ? B.askBucket(mark.tick, ladder.groupTicks) : B.bidBucket(mark.tick, ladder.groupTicks);
       const y = rowY(bucket);
       if (y < 8 || y > h - 8) continue;
-      drawPill(ctx, c, mark.text, w - tagW + 2, y - rowH * 0.55, '#1d1d1f', c.amber);
+      drawPill(ctx, c, mark.text, w - tagW + 2, y - 10, '#1d1d1f', c.amber);
     }
   }
   function drawSide(ctx, c, row, y, rowH, barX, barMax, maxQty) {
@@ -853,8 +1088,10 @@
   let raf = 0;
   function frame() {
     raf = requestAnimationFrame(frame);
-    try { draw(); }
-    catch (e) { window.__domError = String(e && e.stack || e); }
+    try {
+      draw();
+      if (state.drawLayer) state.drawLayer.render();
+    } catch (e) { window.__domError = String(e && e.stack || e); }
   }
   const HUD_POS_KEY = 'dom-hud-pos-v1';
   function hudPad() {
@@ -981,6 +1218,7 @@
     loadPrefs();
     paintControls();
     bindHudDrag();
+    bindScale();
     const note = document.querySelector('.brand span');
     if (note) note.title = '快照 GET https://fapi.binance.com/fapi/v1/depth · 深度 wss://fstream.binance.com/public/ws/btcusdt@depth@100ms · 成交和 K 线在 /market';
     ensureChart();
