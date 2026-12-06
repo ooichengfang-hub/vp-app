@@ -62,11 +62,23 @@
       <div class="chart-h">
         <b id="chart-title">1 分钟</b>
         <span>红 Ask 卖盘在上 · 绿 Bid 买盘在下 · 柱内是挂单量 · 右侧是近 30 秒主动成交</span>
+        <span class="heat-ctl" role="group" aria-label="成交热力">
+          <button type="button" id="heat-toggle" aria-pressed="true" title="在 K 线后面画已成交的热力，用来和左边挂单对比">成交热力</button>
+          <button type="button" id="heat-mode" aria-pressed="false" title="合计是总成交。买卖按主动买绿、主动卖红上色">合计</button>
+        </span>
       </div>
       <div class="drawbar" id="drawbar" role="toolbar" aria-label="画线"></div>
       <div class="chart-wrap" id="chart-wrap">
+        <canvas id="heat" class="heat"></canvas>
         <div id="chart"></div>
         <canvas id="draw-layer" class="draw-layer"></canvas>
+        <div id="heat-legend" class="heat-legend" hidden>
+          <span id="heat-legend-name">合计</span>
+          <i id="heat-legend-bar" class="total"></i>
+          <span id="heat-legend-end">多</span>
+          <span id="heat-legend-note"></span>
+        </div>
+        <div id="heat-tip" class="heat-tip" hidden></div>
       </div>
       <p id="chart-note" class="chart-note" hidden></p>
     </section>
@@ -76,6 +88,7 @@
 <div id="live" class="sr" aria-live="polite"></div>
 <script src="../terminal/js/vendor/lightweight-charts.standalone.production.js"></script>
 <script src="./js/book.js"></script>
+<script src="./js/heatmap.js"></script>
 <script src="./js/drawings.js"></script>
 <script src="./js/drawlayer.js"></script>
 <script src="./js/app.js"></script>

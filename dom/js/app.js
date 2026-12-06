@@ -7,7 +7,8 @@
  */
 (function () {
   const B = window.DOMBOOK;
-  if (!B) return;
+  const H = window.DOM_HEAT;
+  if (!B || !H) return;
 
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const stackedQuery = window.matchMedia('(max-width: 720px)');
@@ -69,7 +70,14 @@
     candle: null,
     volume: null,
     priceLine: null,
-    priceLinePx: null
+    priceLinePx: null,
+    heat: H.createHeat(),
+    heatOn: true,
+    heatMode: 'total',
+    heatNote: '',
+    heatRects: [],
+    heatAt: 0,
+    heatJob: false
   };
 
   function $(id) { return document.getElementById(id); }
@@ -107,11 +115,18 @@
       if (!raw) return;
       state.group = B.matchGroup(raw.group);
       state.interval = B.matchInterval(raw.interval);
+      if (raw.heatOn === false) state.heatOn = false;
+      if (raw.heatMode === 'delta') state.heatMode = 'delta';
     } catch (e) { /* 隐私模式读不到时用默认档 */ }
   }
   function savePrefs() {
     try {
-      localStorage.setItem('dom-book-v1', JSON.stringify({ group: state.group, interval: state.interval }));
+      localStorage.setItem('dom-book-v1', JSON.stringify({
+        group: state.group,
+        interval: state.interval,
+        heatOn: state.heatOn,
+        heatMode: state.heatMode
+      }));
     } catch (e) {}
   }
   function setPill(id, mode, text, title) {
@@ -335,12 +350,13 @@
         const tr = B.parseAggTrade(data);
         if (!tr) return;
         const now = Date.now();
+        const tick = B.toTick(tr.price);
+        if (tick != null) H.addPrint(state.heat, { id: tr.id, tick: tick, time: tr.time || now, qty: tr.qty, side: tr.side }, now);
         B.pushTrade(state.tape, { price: tr.price, qty: tr.qty, side: tr.side, t: tr.time || now }, now);
         state.lastPx = tr.price;
         state.lastSide = tr.side;
         const v = view();
         if (v.book) B.absorbOnTrade(state.absorb, tr, v.book, state.group, now);
-        const tick = B.toTick(tr.price);
         if (tick != null) {
           const g = B.groupTicks(state.viewGroup || 0.1);
           const side = tr.side === 'buy' ? 'ask' : 'bid';
@@ -368,7 +384,7 @@
     const node = $('chart');
     try {
       const chart = LW.createChart(node, {
-        layout: { background: { color: cssVar('--bg') || '#0c0e12' }, textColor: cssVar('--sub') || '#9aa3b2', fontFamily: '-apple-system, "PingFang SC", sans-serif', fontSize: 11 },
+        layout: { background: { color: 'rgba(0,0,0,0)' }, textColor: cssVar('--sub') || '#9aa3b2', fontFamily: '-apple-system, "PingFang SC", sans-serif', fontSize: 11 },
         grid: { vertLines: { color: cssVar('--grid') }, horzLines: { color: cssVar('--grid') } },
         rightPriceScale: { borderVisible: false, autoScale: true, scaleMargins: { top: 0.06, bottom: 0.22 } },
         timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 5, barSpacing: 7 },
@@ -1092,11 +1108,238 @@
     ctx.fillText(text, x + 7, y);
   }
 
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+  function xOfTime(sec) {
+    let x = null;
+    try { x = state.chart.timeScale().timeToCoordinate(sec); } catch (e) { x = null; }
+    if (x != null && Number.isFinite(x)) return x;
+    const lib = window.DOM_DRAWINGS;
+    if (!lib) return null;
+    const logical = lib.timeToLogical(state.bars, sec);
+    if (logical == null) return null;
+    try { x = state.chart.timeScale().logicalToCoordinate(logical); } catch (e2) { x = null; }
+    return x != null && Number.isFinite(x) ? x : null;
+  }
+  function hideTip() {
+    const tip = $('heat-tip');
+    if (tip) tip.hidden = true;
+  }
+  function syncHeatChrome() {
+    const toggle = $('heat-toggle');
+    const mode = $('heat-mode');
+    const legend = $('heat-legend');
+    const delta = state.heatMode === 'delta';
+    if (toggle) toggle.setAttribute('aria-pressed', String(!!state.heatOn));
+    if (mode) {
+      mode.disabled = !state.heatOn;
+      mode.textContent = delta ? '买卖' : '合计';
+      mode.setAttribute('aria-pressed', String(delta));
+    }
+    if (legend) legend.hidden = !state.heatOn;
+    const name = $('heat-legend-name');
+    const end = $('heat-legend-end');
+    const bar = $('heat-legend-bar');
+    const note = $('heat-legend-note');
+    if (name) name.textContent = delta ? '买卖' : '合计';
+    if (end) end.textContent = delta ? '买' : '多';
+    if (bar) bar.className = delta ? 'delta' : 'total';
+    if (note && note.textContent !== (state.heatNote || '')) note.textContent = state.heatNote || '';
+    if (!state.heatOn) hideTip();
+  }
+  function paintHeat() {
+    const canvas = $('heat');
+    if (!canvas || !state.chart || !state.candle) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (w < 2 || h < 2) return;
+    const pw = Math.floor(w * dpr);
+    const ph = Math.floor(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = cssVar('--bg') || '#0c0e12';
+    ctx.fillRect(0, 0, w, h);
+    state.heatRects = [];
+    if (!state.heatOn) return;
+    let px = 8;
+    try { px = state.chart.timeScale().options().barSpacing || 8; } catch (e) { px = 8; }
+    const step = H.displayStepSec(state.interval, px);
+    const g = B.groupTicks(state.viewGroup || 0.1);
+    const groupPrice = g * B.TICK;
+    let from = null;
+    let to = null;
+    try {
+      const range = state.chart.timeScale().getVisibleRange();
+      if (range && Number.isFinite(+range.from) && Number.isFinite(+range.to)) {
+        from = +range.from;
+        to = +range.to;
+      }
+    } catch (e2) {}
+    if (from == null && state.bars.length) {
+      const span = H.intervalSec(state.interval);
+      from = state.bars[0].time - span;
+      to = state.bars[state.bars.length - 1].time + span * 2;
+    }
+    if (from == null || to == null) return;
+    const cells = H.project(state.heat, from - step, to + step, step, g);
+    const cap = H.intensityCap(cells);
+    const plotW = Math.max(0, w - 64);
+    const buyColor = cssVar('--bid') || '#0f9d58';
+    const sellColor = cssVar('--ask') || '#d7263d';
+    const mixColor = cssVar('--amber') || '#b86e00';
+    for (let i = 0; i < cells.length; i++) {
+      const cell = cells[i];
+      const ink = H.cellInk(cell, state.heatMode, cap);
+      if (!(ink.alpha > 0)) continue;
+      const x0 = xOfTime(cell.t);
+      const x1 = xOfTime(cell.t + step);
+      if (x0 == null && x1 == null) continue;
+      let left = x0;
+      let width = px * (step / H.intervalSec(state.interval)) * 0.86;
+      if (x0 != null && x1 != null && Math.abs(x1 - x0) > 1) {
+        left = Math.min(x0, x1);
+        width = Math.max(2, Math.abs(x1 - x0) - 1);
+      } else if (x0 != null) {
+        left = x0 - width / 2;
+      } else {
+        left = x1 - width / 2;
+      }
+      if (left > plotW || left + width < 0) continue;
+      const price = B.tickToPrice(cell.tick);
+      let y = null;
+      let y2 = null;
+      try {
+        y = state.candle.priceToCoordinate(price);
+        y2 = state.candle.priceToCoordinate(price + groupPrice);
+      } catch (e3) { y = null; }
+      if (y == null || !Number.isFinite(y)) continue;
+      const band = y2 != null && Number.isFinite(y2) ? Math.abs(y2 - y) : 8;
+      const height = Math.max(3, band - 1);
+      const top = y - height / 2;
+      if (top > h || top + height < 0) continue;
+      ctx.globalAlpha = ink.alpha;
+      ctx.fillStyle = ink.side === 'buy' ? buyColor : ink.side === 'sell' ? sellColor : ink.side === 'mix' ? mixColor : 'rgb(255,149,0)';
+      ctx.fillRect(left, top, width, height);
+      state.heatRects.push({
+        x: left, y: top, w: width, h: height,
+        t: cell.t, tick: cell.tick, step: step,
+        buy: ink.buy, sell: ink.sell
+      });
+    }
+    ctx.globalAlpha = 1;
+    window.__heatRects = state.heatRects;
+  }
+  function showTip(e) {
+    const layer = $('draw-layer');
+    if (layer && layer.classList.contains('on')) return;
+    const host = $('chart-wrap');
+    const tip = $('heat-tip');
+    if (!host || !tip || !state.heatOn) return;
+    const box = host.getBoundingClientRect();
+    const hit = H.hitCell(state.heatRects, e.clientX - box.left, e.clientY - box.top);
+    if (!hit) {
+      tip.hidden = true;
+      return;
+    }
+    tip.replaceChildren();
+    tip.appendChild(el('div', '', H.formatBucket(hit.t, hit.step) + '  ' + B.fmtTick(hit.tick)));
+    const buy = el('div', '', '主动买 ');
+    buy.appendChild(el('b', 'buy', B.fmtQty(hit.buy) || '0'));
+    const sell = el('div', '', '主动卖 ');
+    sell.appendChild(el('b', 'sell', B.fmtQty(hit.sell) || '0'));
+    tip.appendChild(buy);
+    tip.appendChild(sell);
+    tip.hidden = false;
+    const tw = tip.offsetWidth || 140;
+    const th = tip.offsetHeight || 54;
+    let left = e.clientX - box.left + 12;
+    let top = e.clientY - box.top + 12;
+    if (left + tw > box.width - 8) left = e.clientX - box.left - tw - 12;
+    if (top + th > box.height - 8) top = e.clientY - box.top - th - 12;
+    tip.style.left = Math.max(4, left) + 'px';
+    tip.style.top = Math.max(4, top) + 'px';
+  }
+  function bindHeat() {
+    syncHeatChrome();
+    $('heat-toggle').addEventListener('click', function () {
+      state.heatOn = !state.heatOn;
+      savePrefs();
+      syncHeatChrome();
+    });
+    $('heat-mode').addEventListener('click', function () {
+      if (!state.heatOn) return;
+      state.heatMode = state.heatMode === 'delta' ? 'total' : 'delta';
+      savePrefs();
+      syncHeatChrome();
+    });
+    const host = $('chart-wrap');
+    let tap = null;
+    host.addEventListener('pointermove', function (e) {
+      if (!state.heatOn) return;
+      showTip(e);
+    });
+    host.addEventListener('pointerleave', hideTip);
+    host.addEventListener('pointerdown', function (e) {
+      tap = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    });
+    host.addEventListener('pointerup', function (e) {
+      if (!tap || e.pointerId !== tap.id) return;
+      const moved = Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 8;
+      tap = null;
+      if (!state.heatOn || moved) return;
+      showTip(e);
+    });
+  }
+  async function backfillHeat() {
+    if (state.heatJob) return;
+    state.heatJob = true;
+    const end = Date.now();
+    const start = end - H.WINDOW_MS;
+    let fromId = null;
+    let pages = 0;
+    try {
+      while (pages < H.MAX_PAGES) {
+        const url = fromId == null ? H.aggTradesUrl(start, end, null) : H.aggTradesUrl(null, null, fromId);
+        const text = await getText(url);
+        const parsed = H.parseAggTrades(text);
+        if (parsed.error) throw new Error(parsed.error);
+        const rows = parsed.trades;
+        if (!rows.length) break;
+        for (let i = 0; i < rows.length; i++) {
+          const tr = rows[i];
+          if (tr.time < start || tr.time > end) continue;
+          const tick = B.toTick(tr.price);
+          if (tick == null) continue;
+          H.addPrint(state.heat, { id: tr.id, tick: tick, time: tr.time, qty: tr.qty, side: tr.side }, end);
+        }
+        pages += 1;
+        const next = H.nextFromId(rows, end);
+        if (next == null || rows.length < 1000) break;
+        fromId = next;
+        await sleep(H.PAGE_GAP_MS);
+      }
+      state.heatNote = '';
+    } catch (e) {
+      state.heatNote = e.status ? ('历史成交 HTTP ' + e.status + '，只累实时') : '历史成交没读到，只累实时';
+    }
+    state.heatJob = false;
+    H.prune(state.heat, Date.now());
+    syncHeatChrome();
+  }
+
   let raf = 0;
   function frame() {
     raf = requestAnimationFrame(frame);
     try {
       draw();
+      paintHeat();
       if (state.drawLayer) state.drawLayer.render();
     } catch (e) { window.__domError = String(e && e.stack || e); }
   }
@@ -1274,8 +1517,10 @@
     const note = document.querySelector('.brand span');
     if (note) note.title = '快照 GET https://fapi.binance.com/fapi/v1/depth · 深度 wss://fstream.binance.com/public/ws/btcusdt@depth@100ms · 成交和 K 线在 /market';
     ensureChart();
+    bindHeat();
     startDepth();
     startTrades();
+    backfillHeat();
     startKlines();
     $('banner-retry').addEventListener('click', function () {
       state.snapAttempt = 0;
@@ -1295,7 +1540,7 @@
       scheme.addEventListener('change', function () {
         if (!state.chart) return;
         state.chart.applyOptions({
-          layout: { background: { color: cssVar('--bg') }, textColor: cssVar('--sub') },
+          layout: { background: { color: 'rgba(0,0,0,0)' }, textColor: cssVar('--sub') },
           grid: { vertLines: { color: cssVar('--grid') }, horzLines: { color: cssVar('--grid') } }
         });
         if (state.candle) {
@@ -1341,6 +1586,27 @@
       bookBid: snap.all.bidBtc,
       text: $('depth-ask') ? $('depth-ask').textContent : '',
       all: $('depth-all') ? $('depth-all').textContent : ''
+    };
+  };
+  window.__heatStatus = function () {
+    let buy = 0;
+    let sell = 0;
+    let n = 0;
+    state.heat.slots.forEach(function (col) {
+      col.forEach(function (cell) {
+        n += 1;
+        buy += cell.buy;
+        sell += cell.sell;
+      });
+    });
+    return {
+      on: state.heatOn,
+      mode: state.heatMode,
+      cells: n,
+      rects: state.heatRects.length,
+      buy: buy,
+      sell: sell,
+      note: state.heatNote
     };
   };
 
