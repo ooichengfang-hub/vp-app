@@ -422,7 +422,24 @@ const VPC=(function(){
   function smcStats(setups,fee){ const t=setups.filter(x=>x.r!=null).sort((a,b)=>a.exitK-b.exitK); let cum=0,peak=0,dd=0,w=0,cf=0,pf=0,ddf=0;
     for(const x of t){ cum+=x.r; if(x.r>0) w++; peak=Math.max(peak,cum); dd=Math.max(dd,peak-cum); if(fee){ cf+=x.r-fee*x.entry/x.R; pf=Math.max(pf,cf); ddf=Math.max(ddf,pf-cf); } }
     const n=t.length; return {n,win:n?w/n*100:null,avg:n?cum/n:null,tot:cum,dd,totF:fee?cf:null,ddF:fee?ddf:null,wait:setups.filter(x=>x.st==='wait').length,live:setups.filter(x=>x.st==='live'||x.st==='tp1').length,inv:setups.filter(x=>x.st==='inv'||x.st==='exp').length}; }
-  return {profile,sma,lowerIdx,trend,visN,agg,pnl,stats,swings,smc,smcStats};
+  // 框选量：时间范围内的 K 线，成交额按高低价均匀摊开，只保留落在价格带里的那一段。和 profile 同一套。
+  // v 是报价币成交额；b 是币数量，没有则用 v/收盘价估算。返回带内量、整段时间的量、带内占比和带内 POC。
+  function boxVol(bars,t0,t1,p0,p1){ if(!bars||!bars.length) return null;
+    const loT=Math.min(+t0,+t1), hiT=Math.max(+t0,+t1), pLo=Math.min(+p0,+p1), pHi=Math.max(+p0,+p1);
+    if(!(hiT>loT)||!(pHi>pLo)) return null;
+    const i=lowerIdx(bars,loT), j=lowerIdx(bars,hiT);
+    const out={n:0,timeQ:0,timeB:0,inQ:0,inB:0,pct:null,poc:null};
+    if(i>=j) return out;
+    const clipped=[];
+    for(let k=i;k<j;k++){ const b=bars[k], v=+b.v||0, px=+b.c>0?+b.c:((+b.h)+(+b.l))/2, base=+b.b>0?+b.b:(px>0&&v>0?v/px:0);
+      out.n++; out.timeQ+=v; out.timeB+=base; const h=+b.h, l=+b.l; if(!(h>=l)) continue;
+      let a,z,frac;
+      if(!(h>l)){ if(l<pLo||l>pHi) continue; a=l; z=l; frac=1; }
+      else { a=Math.max(l,pLo); z=Math.min(h,pHi); if(!(z>a)) continue; frac=(z-a)/(h-l); }
+      const vv=v*frac; out.inQ+=vv; out.inB+=base*frac; if(vv>0) clipped.push({l:a,h:Math.max(z,a),o:a,c:Math.max(z,a),v:vv}); }
+    const prof=clipped.length?profile(clipped,24,70):null;
+    out.pct=out.timeQ>0?out.inQ/out.timeQ:null; out.poc=prof?prof.pocP:null; return out; }
+  return {profile,sma,lowerIdx,trend,visN,agg,pnl,stats,swings,smc,smcStats,boxVol};
 })();
 if(typeof module!=='undefined') module.exports=VPC;
 
@@ -443,6 +460,7 @@ const tStr=t=>{ const d=new Date((t+TZ)*1000); return `${p2(d.getUTCMonth()+1)}-
 const hh=t=>{ const d=new Date((t+TZ)*1000); return `${p2(d.getUTCHours())}:00`; };
 const fmtP=p=>p==null||!isFinite(p)?'—':(+p).toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1});
 const fmtV=v=>{ if(v==null||!isFinite(v)) return '—'; const a=Math.abs(v); return a>=1e9?(v/1e9).toFixed(2)+'B':a>=1e6?(v/1e6).toFixed(2)+'M':a>=1e3?(v/1e3).toFixed(1)+'K':v.toFixed(0); };
+const fmtBtc=v=>{ if(!(v>0)||!isFinite(v)) return '0'; return v>=100?v.toFixed(1):v>=10?v.toFixed(2):v.toFixed(3); };
 const hourOf=t=>Math.floor(t/3600)*3600;
 
 // ---------- 设置 ----------
@@ -459,7 +477,7 @@ async function okx(path){ for(let k=0;k<5;k++){
     if(j.code==='0') return j.data; if(j.code==='50011'){ await sleep(800*(k+1)); continue; }
     throw new Error('OKX '+j.code+' '+(j.msg||'')); }
   throw new Error('网络错误'); }
-const row=a=>({ts:+a[0]/1000,o:+a[1],h:+a[2],l:+a[3],c:+a[4],v:+a[7]>0?+a[7]:(+a[5])*(+a[4])});
+const row=a=>{ const c=+a[4], q=+a[7]>0?+a[7]:(+a[5])*c, b=+a[6]>0?+a[6]:(c>0&&q>0?q/c:0); return {ts:+a[0]/1000,o:+a[1],h:+a[2],l:+a[3],c,v:q,b}; };
 const merge=(a,b)=>{ const m=new Map(); for(const x of a) m.set(x.ts,x); for(const x of b) m.set(x.ts,x); return [...m.values()].sort((p,q)=>p.ts-q.ts); };
 const latest=async(tf,n)=>(await okx(`market/candles?instId=${SYM}&bar=${tf}&limit=${n||300}`)).map(row).reverse();
 const older=async(tf,before)=>(await okx(`market/history-candles?instId=${SYM}&bar=${tf}&after=${before*1000}&limit=300`)).map(row).filter(b=>b.ts<before).reverse();
@@ -915,8 +933,9 @@ function rpInitUi(){ const d=new Date((minNow()-86400+TZ)*1000); $('rpDate').val
 let WH, WL, WS=[], READY=false;
 // ---------- 画线工具（仿 TradingView 交互，自研实现；价格+时间坐标，两窗口共用，按品种存 localStorage） ----------
 const DKEY='vp2_draw_'+SYM, DCKEY='vp2_drawcfg', DCOLS=['#2962ff','#f23645','#089981','#ff9800','#9c27b0','#00bcd4','#787b86','#e91e63'];
-const NPT={tl:2,ray:2,hl:1,hr:1,vl:1,ch:3,fib:2,rect:2,range:2,vp:2,long:1,short:1,text:1};
-const DNAME={tl:'趋势线',ray:'射线',hl:'水平线',hr:'水平射线',vl:'垂直线',ch:'平行通道',fib:'斐波那契回撤',rect:'矩形',range:'价格区间',vp:'固定范围 VP',long:'多头仓位',short:'空头仓位',text:'文字'};
+const NPT={tl:2,ray:2,hl:1,hr:1,vl:1,ch:3,fib:2,rect:2,range:2,vp:2,qv:2,long:1,short:1,text:1};
+const DNAME={tl:'趋势线',ray:'射线',hl:'水平线',hr:'水平射线',vl:'垂直线',ch:'平行通道',fib:'斐波那契回撤',rect:'矩形',range:'价格区间',vp:'固定范围 VP',qv:'框选量',long:'多头仓位',short:'空头仓位',text:'文字'};
+const QV_TIP='框选量：拖出时间和价格。用已载入的 1 分钟 K 线，把每根成交额从最高价到最低价均匀摊开，只算落进框内价格带的部分，和主图成交量分布同一套。带内%是这段时间里落进价格带的比例。POC 是带内量最大的价格。OKX 的 K 线没有主动买/卖，所以这里只显示总量。';
 const FIBL=[0,0.236,0.382,0.5,0.618,0.786,1];
 const DR={list:[],v:0,tool:null,cur:'cross',sel:null,selW:null,hov:null,mag:0,magLast:1,stay:false,hide:false,lockAll:false,pend:null,drag:null,snap:null,col:DCOLS[0],undo:[],redo:[]};
 const MC=document.createElement('canvas').getContext('2d');
@@ -932,6 +951,14 @@ function frvpProf(d){ if(!d||!d.pts||d.pts.length<2) return null; const {t0,t1}=
   const i=VPC.lowerIdx(bs,t0), j=VPC.lowerIdx(bs,t1), slice=bs.slice(i,j);
   const p=slice.length?VPC.profile(slice,rows,va):null; FRVC.set(id,{key,p}); return p; }
 function frvpEnsure(d){ if(!d||d.type!=='vp') return; const {t0}=frvpRange(d); if(!RP.on&&M1.bars.length&&t0<M1.bars[0].ts&&!M1.end) loadM1Until(t0); }
+const QVC=new Map();
+function qvStats(d){ if(!d||d.type!=='qv'||!d.pts||d.pts.length<2) return null;
+  const t0=Math.min(d.pts[0].t,d.pts[1].t), t1=Math.max(d.pts[0].t,d.pts[1].t), p0=Math.min(d.pts[0].p,d.pts[1].p), p1=Math.max(d.pts[0].p,d.pts[1].p);
+  if(!(t1>t0)||!(p1>p0)) return null;
+  const key=[t0.toFixed(0),t1.toFixed(0),p0.toFixed(2),p1.toFixed(2),DV()].join('|'), id=d.id||'pend', c=QVC.get(id);
+  if(c&&c.key===key) return c.s;
+  if(!RP.on&&M1.bars.length&&t0<M1.bars[0].ts&&!M1.end) loadM1Until(t0);
+  const s=VPC.boxVol(DS(),t0,t1,p0,p1); QVC.set(id,{key,s}); return s; }
 function drLoad(){ try{ const a=JSON.parse(localStorage.getItem(DKEY)||'[]'); if(Array.isArray(a)) DR.list=a.filter(d=>d&&d.id&&d.type).map(d=>{ if(!d.pts&&d.p1){ d.pts=[d.p1]; if(d.p2) d.pts.push(d.p2); delete d.p1; delete d.p2; if(d.type==='h') d.type='hl'; if(d.type==='ray'&&d.pts.length===1) d.type='hr'; } return d; }).filter(d=>d.pts&&d.pts.length); }catch(e){}
   try{ const c=JSON.parse(localStorage.getItem(DCKEY)||'{}'); for(const k of ['mag','magLast','stay','hide','lockAll','cur','col']) if(c[k]!=null) DR[k]=c[k]; }catch(e){} }
 const drSave=()=>{ try{ localStorage.setItem(DKEY,JSON.stringify(DR.list)); }catch(e){} };
@@ -962,6 +989,7 @@ const okP=p=>p&&p.x!=null&&p.y!=null&&isFinite(p.x)&&isFinite(p.y);
 function hs(w,d){ const {pw,ph}=paneWH(w), A=d.pts.map(q=>P2(w,q)), out=[];
   if(d.type==='hl'){ if(A[0].y!=null) out.push({x:pw/2,y:A[0].y,k:0}); }
   else if(d.type==='vl'){ if(A[0].x!=null) out.push({x:A[0].x,y:ph/2,k:0}); }
+  else if(d.type==='qv'){ const a=A[0], b=A[1]; if(okP(a)&&okP(b)){ out.push({x:a.x,y:a.y,k:0},{x:b.x,y:b.y,k:1},{x:a.x,y:b.y,k:'c'},{x:b.x,y:a.y,k:'d'}); } }
   else if(d.type==='vp'){ const p=frvpProf(d), xl=Math.min(A[0].x??1e9,A[1].x??1e9), xr=Math.max(A[0].x??-1e9,A[1].x??-1e9);
     const yt=p?w.cs.priceToCoordinate(p.hi):(A[0].y!=null&&A[1].y!=null?Math.min(A[0].y,A[1].y):null), yb=p?w.cs.priceToCoordinate(p.lo):(A[0].y!=null&&A[1].y!=null?Math.max(A[0].y,A[1].y):null);
     if(yt!=null&&yb!=null&&isFinite(xl)&&isFinite(xr)){ const ym=(yt+yb)/2; out.push({x:xl,y:ym,k:A[0].x<=A[1].x?0:1}); out.push({x:xr,y:ym,k:A[0].x<=A[1].x?1:0}); } }
@@ -969,6 +997,9 @@ function hs(w,d){ const {pw,ph}=paneWH(w), A=d.pts.map(q=>P2(w,q)), out=[];
   else A.forEach((a,i)=>{ if(okP(a)) out.push({x:a.x,y:a.y,k:i}); });
   return out; }
 function drApply(d,k,q){ if(d.type==='hl'){ d.pts[0]={t:d.pts[0].t,p:q.p}; return; } if(d.type==='vl'){ d.pts[0]={t:q.t,p:d.pts[0].p}; return; }
+  if(d.type==='qv'&&d.pts[1]){ if(k===0) d.pts[0]={t:q.t,p:q.p}; else if(k===1) d.pts[1]={t:q.t,p:q.p};
+    else if(k==='c'){ d.pts[0]={t:q.t,p:d.pts[0].p}; d.pts[1]={t:d.pts[1].t,p:q.p}; }
+    else if(k==='d'){ d.pts[1]={t:q.t,p:d.pts[1].p}; d.pts[0]={t:d.pts[0].t,p:q.p}; } return; }
   if(d.type==='vp'&&(k===0||k===1)){ d.pts[k]={t:q.t,p:d.pts[k].p}; frvpEnsure(d); return; }
   if(k==='tp') d.tp=q.p; else if(k==='sl') d.sl=q.p; else if(k==='t2') d.t2=Math.max(q.t,d.pts[0].t+60); else d.pts[k]={t:q.t,p:q.p}; }
 function drShift(o,dt,dp){ const d=JSON.parse(JSON.stringify(o)); if(d.type==='hl') dt=0; if(d.type==='vl') dp=0; d.pts=d.pts.map(q=>({t:q.t+dt,p:q.p+dp})); if(d.tp!=null){ d.tp+=dp; d.sl+=dp; d.t2+=dt; } return d; }
@@ -982,7 +1013,7 @@ function bodyDist(w,d,x,y){ const {pw}=paneWH(w), A=d.pts.map(q=>P2(w,q)), a=A[0
   case 'tl': case 'ray': { if(!okP(a)||!okP(b)) return 1e9; const e=(d.type==='ray'||d.ext)?extEnd(a,b,pw):b; return segD(x,y,a.x,a.y,e.x,e.y); }
   case 'ch': { const c=A[2]; if(!okP(a)||!okP(b)||!okP(c)) return 1e9; const off=chOff(a,b,c), e=d.ext?extEnd(a,b,pw):b; const d1=segD(x,y,a.x,a.y,e.x,e.y), d2=segD(x,y,a.x,a.y+off,e.x,e.y+off); let m=Math.min(d1,d2);
     if(x>=Math.min(a.x,e.x)&&x<=Math.max(a.x,e.x)){ const k=(e.y-a.y)/((e.x-a.x)||1e-9), yl=a.y+k*(x-a.x); if((y-yl)*(y-yl-off)<=0) m=Math.min(m,3); } return m; }
-  case 'fib': case 'rect': case 'range': { if(!okP(a)||!okP(b)) return 1e9; const x1=(d.ext&&d.type!=='range')?pw:b.x; return inBox(a.x,a.y,x1,b.y)?3:1e9; }
+  case 'fib': case 'rect': case 'range': case 'qv': { if(!okP(a)||!okP(b)) return 1e9; const x1=(d.ext&&d.type!=='range'&&d.type!=='qv')?pw:b.x; return inBox(a.x,a.y,x1,b.y)?3:1e9; }
   case 'vp': { if(!okP(a)||!okP(b)) return 1e9; const p=frvpProf(d); const yt=p?w.cs.priceToCoordinate(p.hi):Math.min(a.y,b.y), yb=p?w.cs.priceToCoordinate(p.lo):Math.max(a.y,b.y); if(yt==null||yb==null) return 1e9; return inBox(a.x,yt,b.x,yb)?3:1e9; }
   case 'long': case 'short': { if(!okP(a)) return 1e9; const x1=tToX(w,d.t2), yt=w.cs.priceToCoordinate(d.tp), ys=w.cs.priceToCoordinate(d.sl); return (x1!=null&&yt!=null&&ys!=null&&inBox(a.x,yt,x1,ys))?3:1e9; }
   case 'text': { const bb=txtBox(w,d); return bb&&inBox(bb.x0,bb.y0,bb.x1,bb.y1)?2:1e9; } }
@@ -1007,6 +1038,10 @@ function drShape(o,w,d,pw,ph,sel,hov,pend){ const A=d.pts.map(q=>P2(w,q)), a=A[0
     L({x:a.x,y:a.y+off},{x:e.x,y:e.y+off}); o.save(); o.globalAlpha=.1; o.beginPath(); o.moveTo(a.x,a.y); o.lineTo(e.x,e.y); o.lineTo(e.x,e.y+off); o.lineTo(a.x,a.y+off); o.fill(); o.restore();
     o.save(); o.lineWidth=1; o.setLineDash([4,4]); o.globalAlpha=.7; L({x:a.x,y:a.y+off/2},{x:e.x,y:e.y+off/2}); o.restore(); break; }
   case 'rect': { if(!okP(a)||!okP(b)) return; const x1=d.ext?pw:b.x; o.save(); o.globalAlpha=.15; o.fillRect(Math.min(a.x,x1),Math.min(a.y,b.y),Math.abs(x1-a.x),Math.abs(b.y-a.y)); o.restore(); o.strokeRect(Math.min(a.x,x1),Math.min(a.y,b.y),Math.abs(x1-a.x),Math.abs(b.y-a.y)); break; }
+  case 'qv': { if(!okP(a)||!okP(b)) return; const x0=Math.min(a.x,b.x), y0=Math.min(a.y,b.y), bw=Math.abs(b.x-a.x), bh=Math.abs(b.y-a.y);
+    o.save(); o.setLineDash([]); o.globalAlpha=.16; o.fillStyle=col; o.fillRect(x0,y0,Math.max(1,bw),Math.max(1,bh)); o.globalAlpha=1; o.strokeStyle=col; o.lineWidth=sel||hov?2:1.4; o.strokeRect(x0+.5,y0+.5,Math.max(1,bw),Math.max(1,bh));
+    const s=qvStats(d); const lines=s&&s.n?[ '框内 '+fmtBtc(s.inB)+' BTC','≈ '+fmtV(s.inQ)+' U', s.n+' 根1分 · 带内 '+(s.pct==null?'—':Math.round(s.pct*100)+'%'), 'POC '+(s.poc==null?'—':fmtP(s.poc)) ]:['这段没有1分钟K线'];
+    lbl(o,lines.join('\n'), x0+6, y0>78?y0-34:y0+36, '#fff', col, 'l'); o.restore(); break; }
   case 'fib': { if(!okP(a)||!okP(b)) return; const p1=d.pts[0].p, p2=d.pts[1].p, xl=Math.min(a.x,b.x), xr=d.ext?pw:Math.max(a.x,b.x); o.save(); o.lineWidth=1; o.setLineDash([]);
     o.strokeStyle=col; o.globalAlpha=.5; L(a,b); o.globalAlpha=1; let prev=null;
     for(const l of FIBL){ const pr=p2+(p1-p2)*l, y=w.cs.priceToCoordinate(pr); if(y==null) continue; if(prev!=null){ o.save(); o.globalAlpha=.06+.04*(FIBL.indexOf(l)%2); o.fillRect(xl,Math.min(prev,y),xr-xl,Math.abs(y-prev)); o.restore(); }
@@ -1059,6 +1094,7 @@ const IC={
  fib:'<path d="M3 4h18M3 9h18M3 13h18M3 17h18M3 21h18" stroke-width="1.4"/>', rect:'<rect x="3.5" y="6" width="17" height="12" rx="1"/><circle cx="3.5" cy="6" r="1.6"/><circle cx="20.5" cy="18" r="1.6"/>',
  range:'<path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4M4 3h16M4 21h16"/>',
  vp:'<path d="M4 20V11M8 20V7M12 20v-9M16 20V9M20 20V5" stroke-width="2"/><path d="M3 20h18" stroke-width="1.6"/>',
+ qv:'<rect x="3.5" y="5" width="17" height="14" rx="1"/><path d="M7 15v-3M11 15V8M15 15v-5" stroke-width="1.6"/>',
  long:'<rect x="3" y="3" width="18" height="9" fill="#089981" fill-opacity=".35" stroke="none"/><rect x="3" y="12" width="18" height="6" fill="#f23645" fill-opacity=".35" stroke="none"/><path d="M3 12h18"/>',
  short:'<rect x="3" y="6" width="18" height="6" fill="#f23645" fill-opacity=".35" stroke="none"/><rect x="3" y="12" width="18" height="9" fill="#089981" fill-opacity=".35" stroke="none"/><path d="M3 12h18"/>',
  text:'<path d="M5 5h14M12 5v15M9 20h6"/>', mag:'<path d="M6 3v8a6 6 0 0 0 12 0V3h-4v8a2 2 0 0 1-4 0V3z"/><path d="M6 7h4M14 7h4"/>',
@@ -1069,8 +1105,8 @@ const IC={
  ext:'<path d="M3 18L13 8"/><path d="M13 8l8-8" stroke-dasharray="2 2.5"/><circle cx="3" cy="18" r="1.6"/><circle cx="13" cy="8" r="1.6"/>', edit:'<path d="M4 20l4-1L19 8l-3-3L5 16z"/>'};
 const svg=(k,extra)=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"${extra||''}>${IC[k]}</svg>`;
 const GROUPS=[{g:'cur',items:[['cross','十字光标'],['arrow','箭头']]},{g:'line',items:[['tl','趋势线（按住 Shift 画水平/垂直/45°）'],['ray','射线（按住 Shift 画水平/垂直/45°）'],['hl','水平线'],['hr','水平射线'],['vl','垂直线'],['ch','平行通道（按住 Shift 锁定基线角度）']]},{g:'fib',items:[['fib','斐波那契回撤（按住 Shift 锁定方向）']]},
-  {g:'shape',items:[['rect','矩形']]},{g:'vp',items:[['vp','固定范围成交量分布 FRVP（点起点再点终点 / 拖时间范围）']]},{g:'meas',items:[['range','价格区间 / 测量（按住 Shift 锁定）']]},{g:'pos',items:[['long','多头仓位'],['short','空头仓位']]},{g:'text',items:[['text','文字']]}];
-const GSEL={cur:'cross',line:'tl',fib:'fib',shape:'rect',vp:'vp',meas:'range',pos:'long',text:'text'};
+  {g:'shape',items:[['rect','矩形']]},{g:'vp',items:[['vp','固定范围成交量分布 FRVP（点起点再点终点 / 拖时间范围）']]},{g:'qv',items:[['qv',QV_TIP]]},{g:'meas',items:[['range','价格区间 / 测量（按住 Shift 锁定）']]},{g:'pos',items:[['long','多头仓位'],['short','空头仓位']]},{g:'text',items:[['text','文字']]}];
+const GSEL={cur:'cross',line:'tl',fib:'fib',shape:'rect',vp:'vp',qv:'qv',meas:'range',pos:'long',text:'text'};
 function setTool(t){ if(DMT&&t) DMT.hidden=true; DR.pend=null; DR.tool=t; DR.snap=null; for(const w of WS) w.body.dataset.cur=t?'draw':DR.cur; drBump(); drUi(); }
 function drCreate(type,pts,w){ const d={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),type,pts:pts.map(q=>({t:q.t,p:q.p})),color:type==='fib'?'#787b86':DR.col,lw:type==='fib'||type==='range'||type==='vp'?1:2,ls:0,ext:false};
   if(type==='vp'){ d.rows=24; d.va=70; d.widthPct=80; d.side='left'; d.split=false; d.extendPoc=false; frvpEnsure(d); }
@@ -1125,8 +1161,9 @@ function drUi(){ const bar=$('tvb'); if(!bar) return; const inG=g=>GROUPS.find(x
 function dmtSync(d){ if(!DMT) return; DMT.querySelector('[data-a=col] i').style.background=d.color; DMT.querySelector('[data-a=lw]').textContent=(d.lw||2)+'px';
   DMT.querySelector('[data-a=ls]').innerHTML=`<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12h18" stroke-dasharray="${['','5 3','1 3.5'][d.ls||0]}"/></svg>`;
   const ex=DMT.querySelector('[data-a=ext]'); ex.hidden=!['tl','ch','fib','rect','vp'].includes(d.type); ex.classList.toggle('on',d.type==='vp'?!!d.extendPoc:!!d.ext); ex.dataset.tip=d.type==='vp'?'向右延伸 POC/VAH/VAL':'向右延伸'; DMT.querySelector('[data-a=txt]').hidden=d.type!=='text';
+  const nm=DMT.querySelector('.dmt-n'); if(d.type==='qv') nm.dataset.tip=QV_TIP; else nm.removeAttribute('data-tip');
   const vs=DMT.querySelector('[data-a=vpset]'); vs.hidden=d.type!=='vp'; const vp=DMT.querySelector('.dmt-vp'); if(d.type==='vp'){ DMT.querySelector('[data-vp=rows]').value=d.rows||24; DMT.querySelector('[data-vp=va]').value=d.va||70; DMT.querySelector('[data-vp=widthPct]').value=d.widthPct!=null?d.widthPct:80; DMT.querySelector('[data-vp=split]').checked=!!d.split; DMT.querySelector('[data-vp=side]').value=d.side==='right'?'right':'left'; } else if(vp) vp.hidden=true;
-  DMT.querySelector('[data-a=lw]').hidden=d.type==='vp'; DMT.querySelector('[data-a=ls]').hidden=d.type==='vp';
+  DMT.querySelector('[data-a=lw]').hidden=d.type==='vp'||d.type==='qv'; DMT.querySelector('[data-a=ls]').hidden=d.type==='vp'||d.type==='qv';
   const bl=DMT.querySelector('[data-a=bell]'); bl.hidden=!ALT.includes(d.type); bl.classList.toggle('on',!!d.alert); bl.style.opacity=d.alert?1:.35; const lk=DMT.querySelector('[data-a=lock]'); lk.classList.toggle('on',!!d.lock); lk.innerHTML=svg(d.lock?'lock':'unlock'); DMT.querySelector('.dmt-n').textContent=DNAME[d.type]||''; }
 function drInitUi(){ const bar=$('tvb'); if(!bar) return; let h='';
   for(const G of GROUPS){ h+=`<div class="tg" data-g="${G.g}"><button class="tb" data-tip=""></button>${G.items.length>1?`<button class="ta" aria-label="更多"><svg viewBox="0 0 8 8"><path d="M2 1l4 3-4 3z" fill="currentColor"/></svg></button><div class="fly" hidden>${G.items.map(i=>`<button data-t="${i[0]}">${svg(i[0])}<span>${i[1]}</span></button>`).join('')}</div>`:''}</div>`; if(G.g==='cur') h+='<hr>'; }
