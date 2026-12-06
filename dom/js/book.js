@@ -536,7 +536,7 @@
     const qty = Number(m.q);
     if (!(price > 0) || !(qty > 0)) return null;
     if (m.m !== true && m.m !== false) return null;
-    return { price: price, qty: qty, side: m.m ? 'sell' : 'buy', time: Number(m.T) || Number(m.E) || 0 };
+    return { price: price, qty: qty, side: m.m ? 'sell' : 'buy', time: Number(m.T) || Number(m.E) || 0, id: m.a == null ? '' : String(m.a) };
   }
   function createTape(windowMs) {
     return { windowMs: windowMs > 0 ? windowMs : TAPE_MS, prints: [] };
