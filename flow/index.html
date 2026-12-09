@@ -23,7 +23,7 @@
     <span id="conn" class="pill" data-mode="wait">未连接</span>
   </header>
   <p id="banner" class="banner" hidden><span id="banner-text"></span><button type="button" id="retry">重试</button></p>
-  <p class="note">强平来自 <code>btcusdt@forceOrder</code>。2026-04-14 起每个品种大约每秒只推送最大的一笔，不是全部爆仓。没有公开的历史接口，图上的爆仓从本页打开、以及这台浏览器存下来的样本开始。SELL＝多单爆仓（红），BUY＝空单爆仓（绿），金额是已成交 z×ap。</p>
+  <p class="note">柱是多交易所合计（Coinalyze，BTCUSDT 永续 .A）。日内周期大约只保留最近 1500–2000 根。圈和右侧列表是 Binance 即时样本（<code>btcusdt@forceOrder</code>），2026-04-14 起每个品种大约每秒只推最大的一笔，不是全部爆仓。SELL＝多单爆仓（红），BUY＝空单爆仓（绿）。</p>
   <div class="work">
     <main class="charts">
       <section class="pane price" aria-label="价格">
@@ -35,7 +35,7 @@
         <div class="plot"><div id="cvd"></div></div>
       </section>
       <section class="pane liq" aria-label="爆仓">
-        <div class="pane-h"><b>爆仓样本</b><span>红多单爆仓 · 绿空单爆仓 · 柱高是 BTC</span></div>
+        <div class="pane-h"><b id="liq-title">爆仓</b><span id="liq-sub">多交易所合计（Coinalyze）· 红多单 · 绿空单 · 柱高是 BTC</span></div>
         <div class="plot"><div id="liq"></div><canvas id="liq-canvas"></canvas></div>
       </section>
     </main>
@@ -47,7 +47,7 @@
         <p id="sum-flag" class="detail flag">—</p>
       </section>
       <section class="card">
-        <h2>最近爆仓样本</h2>
+        <h2>Binance 即时样本</h2>
         <ul id="liq-list" class="liq-list"></ul>
       </section>
       <p class="foot">现货历史优先走 api.binance.com，被拒绝时改 data-api.binance.vision。合约历史走 fapi。两边都是公开接口，不下单。</p>

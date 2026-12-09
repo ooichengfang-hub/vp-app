@@ -27,6 +27,9 @@
   const SPOT_WS = 'wss://stream.binance.com:9443/ws';
   const LIQ_WS = 'wss://fstream.binance.com/market/ws/btcusdt@forceOrder';
   const LIQ_CAP = 2000;
+  const CZ_PROXY = 'https://coinalyze-proxy.ooichengfang.workers.dev';
+  const CZ_INTERVAL = { '1m': '1min', '5m': '5min', '15m': '15min', '1h': '1hour', '4h': '4hour' };
+  const CZ_BARS = 1800;
 
   function tfById(id) {
     for (let i = 0; i < TFS.length; i++) if (TFS[i].id === id) return TFS[i];
@@ -48,6 +51,17 @@
   function spotVisionUrl(interval, limit, endTime) { return klineUrl(SPOT_VISION, interval, limit, endTime); }
   function perpWs(interval) { return PERP_WS + '/btcusdt@kline_' + interval; }
   function spotWs(interval) { return SPOT_WS + '/btcusdt@kline_' + interval; }
+  function coinalyzeUrl(tfId, from, to, usd) {
+    const interval = CZ_INTERVAL[tfId] || '5min';
+    let url = CZ_PROXY + '/v1/liquidation-history?symbols=BTCUSDT_PERP.A&interval=' + interval
+      + '&from=' + Math.floor(Number(from)) + '&to=' + Math.floor(Number(to));
+    if (usd) url += '&convert_to_usd=true';
+    return url;
+  }
+  function coinalyzeFrom(now, sec) {
+    const bars = sec > 0 ? Math.min(CZ_BARS, Math.ceil(2000)) : CZ_BARS;
+    return Math.floor(now) - bars * (sec > 0 ? sec : 300);
+  }
 
   function asBody(raw) {
     if (typeof raw !== 'string') return raw;
@@ -171,6 +185,55 @@
     if (list.length > LIQ_CAP) list.splice(0, list.length - LIQ_CAP);
     return list;
   }
+  function parseCoinalyze(raw) {
+    const body = asBody(raw);
+    const row = Array.isArray(body) ? body[0] : null;
+    if (!row || !Array.isArray(row.history)) {
+      const msg = body && !Array.isArray(body) && (body.message || body.msg) ? String(body.message || body.msg) : '爆仓历史不是数组';
+      return { error: msg, rows: [] };
+    }
+    const rows = [];
+    for (let i = 0; i < row.history.length; i++) {
+      const h = row.history[i];
+      const time = Number(h && h.t);
+      if (!(time > 0)) continue;
+      rows.push({ time: time, long: Number(h.l) > 0 ? Number(h.l) : 0, short: Number(h.s) > 0 ? Number(h.s) : 0 });
+    }
+    rows.sort(function (a, b) { return a.time - b.time; });
+    return { error: '', rows: rows };
+  }
+  function mergeCoinalyze(btcRows, usdRows, sec) {
+    const usd = new Map();
+    for (let i = 0; i < (usdRows || []).length; i++) usd.set(alignTime(usdRows[i].time, sec) || usdRows[i].time, usdRows[i]);
+    const out = [];
+    for (let i = 0; i < btcRows.length; i++) {
+      const time = alignTime(btcRows[i].time, sec) || btcRows[i].time;
+      const u = usd.get(time);
+      out.push({
+        time: time,
+        longBtc: btcRows[i].long,
+        shortBtc: btcRows[i].short,
+        longUsd: u ? u.long : 0,
+        shortUsd: u ? u.short : 0
+      });
+    }
+    return out;
+  }
+  function mergeHist(prev, next) {
+    const map = new Map();
+    const all = (prev || []).concat(next || []);
+    for (let i = 0; i < all.length; i++) map.set(all[i].time, all[i]);
+    return Array.from(map.values()).sort(function (a, b) { return a.time - b.time; });
+  }
+  function alignHist(rows, barTimes) {
+    const map = new Map();
+    for (let i = 0; i < rows.length; i++) map.set(rows[i].time, rows[i]);
+    return barTimes.map(function (t) {
+      const r = map.get(t);
+      return r ? { time: t, longBtc: r.longBtc, shortBtc: r.shortBtc, longUsd: r.longUsd, shortUsd: r.shortUsd }
+        : { time: t, longBtc: 0, shortBtc: 0, longUsd: 0, shortUsd: 0 };
+    });
+  }
   function bucketLiqs(events, barTimes, sec) {
     const map = new Map();
     for (let i = 0; i < barTimes.length; i++) {
@@ -250,13 +313,15 @@
   }
 
   return {
-    TFS: TFS, LIQ_WS: LIQ_WS, LIQ_CAP: LIQ_CAP,
+    TFS: TFS, LIQ_WS: LIQ_WS, LIQ_CAP: LIQ_CAP, CZ_BARS: CZ_BARS,
     tfById: tfById, alignTime: alignTime,
     perpKlineUrl: perpKlineUrl, spotKlineUrl: spotKlineUrl, spotVisionUrl: spotVisionUrl,
-    perpWs: perpWs, spotWs: spotWs,
+    perpWs: perpWs, spotWs: spotWs, coinalyzeUrl: coinalyzeUrl, coinalyzeFrom: coinalyzeFrom,
     parseKline: parseKline, parseKlines: parseKlines, parseKlineEvent: parseKlineEvent,
     barDelta: barDelta, cvd: cvd, windowDelta: windowDelta, divergences: divergences, leadFlag: leadFlag,
-    parseForceOrder: parseForceOrder, rememberLiq: rememberLiq, bucketLiqs: bucketLiqs, summary: summary,
+    parseForceOrder: parseForceOrder, rememberLiq: rememberLiq, bucketLiqs: bucketLiqs,
+    parseCoinalyze: parseCoinalyze, mergeCoinalyze: mergeCoinalyze, mergeHist: mergeHist, alignHist: alignHist,
+    summary: summary,
     sampleBars: sampleBars, sampleLiqs: sampleLiqs
   };
 });

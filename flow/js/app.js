@@ -14,6 +14,10 @@
     spotCvd: [],
     flags: [],
     liqs: loadLiqs(),
+    hist: [],
+    histSource: '',
+    histNote: '',
+    histTimer: 0,
     anchor: null,
     anchorArm: false,
     hover: null,
@@ -171,7 +175,10 @@
     return null;
   }
   function liqRows() {
-    return F.bucketLiqs(state.liqs, state.perp.map(function (b) { return b.time; }), F.tfById(state.tf).sec);
+    const times = state.perp.map(function (b) { return b.time; });
+    const sec = F.tfById(state.tf).sec;
+    if ((state.histSource === 'coinalyze' || state.histSource === 'sample') && state.hist.length) return F.alignHist(state.hist, times);
+    return F.bucketLiqs(state.liqs, times, sec);
   }
   function liqAt(time) {
     const rows = liqRows();
@@ -193,8 +200,8 @@
       '卖 ' + fmtN(bar.sell, 2),
       '合约CVD ' + (pc && pc.value != null ? fmtN(pc.value, 2) : '—'),
       '现货CVD ' + (sc && sc.value != null ? fmtN(sc.value, 2) : '—'),
-      row ? '多爆 ' + fmtN(row.longBtc, 3) + ' BTC / ' + fmtN(row.longUsd, 0) + ' U' : '',
-      row ? '空爆 ' + fmtN(row.shortBtc, 3) + ' BTC / ' + fmtN(row.shortUsd, 0) + ' U' : '',
+      row ? '合计多爆 ' + fmtN(row.longBtc, 3) + ' BTC / ' + fmtN(row.longUsd, 0) + ' U' : '',
+      row ? '合计空爆 ' + fmtN(row.shortBtc, 3) + ' BTC / ' + fmtN(row.shortUsd, 0) + ' U' : '',
       flag === 'bear' ? '看跌背离' : flag === 'bull' ? '看涨背离' : ''
     ].filter(Boolean).join(' · ');
   }
@@ -246,13 +253,29 @@
     paintSummary();
     paintList();
     paintOverlays();
+    const title = $('liq-title');
+    const sub = $('liq-sub');
+    if (title && sub) {
+      if (!state.histSource || state.histSource === 'coinalyze') {
+        title.textContent = '爆仓';
+        sub.textContent = '多交易所合计（Coinalyze）· 红多单 · 绿空单 · 柱高是 BTC' + (state.histNote ? ' · ' + state.histNote : '');
+      } else if (state.histSource === 'sample') {
+        title.textContent = '爆仓';
+        sub.textContent = '演示柱 · 圈和列表仍是样本形状';
+      } else {
+        title.textContent = '爆仓';
+        sub.textContent = 'Binance 即时样本（多交易所历史没读到）· 红多单 · 绿空单';
+      }
+    }
   }
   function paintSummary() {
     const rows = liqRows();
     const sum = F.summary(state.perp, state.perpCvd, state.spotCvd, rows, 12);
     $('sum-title').textContent = '近 12 根';
     $('sum-cvd').textContent = '合约 ΔCVD ' + fmtN(sum.perp, 2) + ' BTC\n现货 ΔCVD ' + fmtN(sum.spot, 2) + ' BTC';
-    $('sum-liq').textContent = '多单爆仓 ' + fmtN(sum.longBtc, 3) + ' BTC · ' + fmtN(sum.longUsd, 0) + ' U\n空单爆仓 ' + fmtN(sum.shortBtc, 3) + ' BTC · ' + fmtN(sum.shortUsd, 0) + ' U';
+    const src = state.histSource === 'coinalyze' ? '多交易所合计' : state.histSource === 'sample' ? '演示' : 'Binance 即时样本';
+    $('sum-liq').textContent = src + '\n多单爆仓 ' + fmtN(sum.longBtc, 3) + ' BTC · ' + fmtN(sum.longUsd, 0) + ' U\n空单爆仓 ' + fmtN(sum.shortBtc, 3) + ' BTC · ' + fmtN(sum.shortUsd, 0) + ' U'
+      + (state.histNote ? '\n' + state.histNote : '');
     $('sum-flag').textContent = sum.lead === 'perp-up-spot-down' ? '合约拉升，现货没跟' : '近 20 根没有「合约拉、现货不跟」';
   }
   function paintList() {
@@ -261,7 +284,7 @@
     const recent = state.liqs.slice(-12).reverse();
     if (!recent.length) {
       const li = document.createElement('li');
-      li.textContent = '还没有收到爆仓样本';
+      li.textContent = '还没有收到 Binance 即时样本';
       list.appendChild(li);
       return;
     }
@@ -449,6 +472,7 @@
   }
   async function load() {
     const gen = ++state.gen;
+    clearInterval(state.histTimer);
     const tf = F.tfById(state.tf);
     ensureCharts();
     closeSockets();
@@ -457,6 +481,9 @@
       state.perp = sample.perp;
       state.spot = sample.spot;
       state.liqs = F.sampleLiqs(sample.perp);
+      state.hist = F.bucketLiqs(state.liqs, sample.perp.map(function (b) { return b.time; }), tf.sec);
+      state.histSource = 'sample';
+      state.histNote = '演示柱，不是 Coinalyze。';
       setBanner('演示数据，不是交易所行情。用来看版式。合约 K 线的 fapi 在这台网络会被拒绝（HTTP 451）。');
       setConn('bad', '演示');
       applyAll(true);
@@ -482,9 +509,85 @@
       notes.push('价格先用现货 K 线顶上');
     }
     alignSpot();
+    state.hist = [];
+    state.histSource = '';
+    state.histNote = '';
     setBanner(notes.join('。'));
     applyAll(true);
     openLive();
+    loadHist(true);
+    clearInterval(state.histTimer);
+    state.histTimer = setInterval(function () { loadHist(false); }, 45000);
+  }
+  function fillUsdFromPrice(rows) {
+    const px = new Map();
+    for (let i = 0; i < state.perp.length; i++) px.set(state.perp[i].time, state.perp[i].close);
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row.longUsd > 0 || row.shortUsd > 0) continue;
+      const close = px.get(row.time);
+      if (!(close > 0)) continue;
+      row.longUsd = row.longBtc * close;
+      row.shortUsd = row.shortBtc * close;
+    }
+  }
+  function showHistFailure(err) {
+    state.hist = [];
+    state.histSource = 'binance';
+    state.histNote = '多交易所爆仓历史没读到（' + (err.status ? 'HTTP ' + err.status : (err.message || '代理失败')) + '），柱改用 Binance 即时样本。';
+    setBanner(state.histNote);
+  }
+  async function loadHist(full) {
+    if (state.sample) return;
+    const tf = F.tfById(state.tf);
+    const gen = state.gen;
+    const now = Math.floor(Date.now() / 1000);
+    const from = full ? F.coinalyzeFrom(now, tf.sec) : now - 6 * tf.sec;
+    let btcText;
+    try { btcText = await getText(F.coinalyzeUrl(tf.id, from, now, false)); }
+    catch (e) {
+      if (gen !== state.gen || !full) return;
+      showHistFailure(e);
+      paintHist();
+      return;
+    }
+    if (gen !== state.gen) return;
+    const btc = F.parseCoinalyze(btcText);
+    if (btc.error) {
+      if (!full) return;
+      showHistFailure(new Error(btc.error));
+      paintHist();
+      return;
+    }
+    let usdRows = [];
+    try {
+      const usd = F.parseCoinalyze(await getText(F.coinalyzeUrl(tf.id, from, now, true)));
+      if (!usd.error) usdRows = usd.rows;
+    } catch (e2) {}
+    if (gen !== state.gen) return;
+    const merged = F.mergeCoinalyze(btc.rows, usdRows, tf.sec);
+    fillUsdFromPrice(merged);
+    state.hist = full ? merged : F.mergeHist(state.hist, merged);
+    state.histSource = 'coinalyze';
+    state.histNote = full && merged.length && merged[0].time > from + tf.sec
+      ? '这个周期 Coinalyze 大约只给到最近 ' + merged.length + ' 根'
+      : '';
+    paintHist();
+  }
+  function paintHist() {
+    if (!state.charts || !state.perp.length) return;
+    const rows = liqRows();
+    state.charts.liqSeries.setData(rows.map(function (r) { return { time: r.time, value: r.longBtc + r.shortBtc, color: 'rgba(0,0,0,0)' }; }));
+    const title = $('liq-title');
+    const sub = $('liq-sub');
+    if (title && sub && state.histSource === 'coinalyze') {
+      sub.textContent = '多交易所合计（Coinalyze）· 红多单 · 绿空单 · 柱高是 BTC' + (state.histNote ? ' · ' + state.histNote : '');
+    } else if (title && sub && state.histSource === 'binance') {
+      title.textContent = '爆仓';
+      sub.textContent = 'Binance 即时样本（多交易所历史没读到）· 红多单 · 绿空单';
+    }
+    paintSummary();
+    paintOverlays();
   }
   function buildControls() {
     const tfs = $('tfs');
@@ -522,6 +625,7 @@
     return {
       tf: state.tf, sample: state.sample, bars: state.perp.length, spot: state.spot.length,
       liqs: state.liqs.length, banner: state.banner, anchor: state.anchor,
+      hist: state.histSource, histBars: state.hist.length, histNote: state.histNote,
       lead: $('sum-flag').textContent, flags: state.flags.filter(Boolean).length
     };
   };
