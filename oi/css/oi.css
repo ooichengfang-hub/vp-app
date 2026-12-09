@@ -116,16 +116,18 @@ a { text-decoration: none; }
 .work { flex: 1; min-height: 0; display: flex; }
 .charts { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .pane { min-height: 0; display: flex; flex-direction: column; border-top: .5px solid var(--line); }
-.pane.price { flex: 1.25; }
-.pane.vol { flex: .62; }
-.pane.dvol { flex: .55; }
-.pane.oi { flex: .95; }
+.pane.price { flex: 1.35; }
+.pane.vol { flex: .7; }
+.pane.oi { flex: 1; }
+#cmp-toggle, #cmp-clear { min-height: 28px; padding: 0 8px; border-radius: 8px; background: var(--seg); font-weight: 650; }
+#cmp-toggle[aria-pressed="true"] { background: var(--seg-on); box-shadow: inset 0 0 0 1.5px var(--beam); }
+.compare-on .plot { cursor: crosshair; }
 .pane-h { flex: none; display: flex; gap: 8px; align-items: baseline; padding: 4px 10px 0; font-size: 12px; }
 .pane-h b { font-size: 13px; }
 #readout { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plot { position: relative; flex: 1; min-height: 0; }
 .plot > div, #tint, #vol-canvas { position: absolute; inset: 0; }
-#tint, #vol-canvas { width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+#tint, #vol-canvas, #oi-canvas { width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .plot > div { z-index: 1; }
 .side {
   width: min(340px, 32vw);
@@ -146,6 +148,7 @@ a { text-decoration: none; }
 .kind.long-close, .counts .long-close { color: var(--rose); }
 .kind.flat, .counts .flat { color: var(--flat); }
 .detail { margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+#cmp-body { white-space: pre-line; }
 .counts { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .counts li { display: flex; justify-content: space-between; gap: 8px; }
 .foot { margin: 0; font-size: 12px; }
@@ -153,7 +156,7 @@ a { text-decoration: none; }
   .bar { flex-wrap: wrap; }
   .pill { margin-left: 0; }
   .work { flex-direction: column; overflow: auto; }
-  .charts { flex: none; height: 980px; }
+  .charts { flex: none; height: 820px; }
   .side { width: auto; border-left: 0; border-top: .5px solid var(--line); }
   .brand span { display: none; }
 }

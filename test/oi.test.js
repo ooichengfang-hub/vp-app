@@ -27,21 +27,27 @@ test('klines split taker buy from the base volume and OI history aligns to the c
   assert.equal(OI.pagesFor(86400), 1);
 });
 
-test('volume difference is this bar minus the previous bar, with the percent change', () => {
+test('comparing two candles is B minus A, and is not computed for one candle', () => {
   assert.deepEqual(OI.volumeDelta(5, 10), { diff: -5, pct: -0.5 });
-  assert.deepEqual(OI.volumeDelta(15, 10), { diff: 5, pct: 0.5 });
-  assert.equal(OI.volumeDelta(5, null).diff, null);
-  assert.equal(OI.volumeDelta(5, 0).pct, null);
-  assert.equal(OI.formatVolDelta(-5, -0.5, false), '量差 -5.00 BTC (-50%)');
-  assert.equal(OI.formatVolDelta(5, 0.5, true), '量差 +5.00 BTC (+50%) · 未收盘');
-  const bars = [
+  assert.equal(OI.formatDelta('量', -5, -0.5, 'BTC'), '量 -5.00 BTC (-50.00%)');
+  const a = { time: 1, close: 2, volume: 10, buy: 6, sell: 4, oiBtc: 100 };
+  const b = { time: 2, close: 1, volume: 5, buy: 2, sell: 3, oiBtc: 90, closed: false };
+  const cmp = OI.compareBars(a, b);
+  assert.equal(cmp.volume.diff, -5);
+  assert.equal(cmp.volume.pct, -0.5);
+  assert.equal(cmp.buy.diff, -4);
+  assert.equal(cmp.sell.diff, -1);
+  assert.equal(cmp.oi.diff, -10);
+  assert.equal(cmp.oi.pct, -0.1);
+  assert.equal(cmp.close.diff, -1);
+  assert.equal(cmp.close.pct, -0.5);
+  assert.equal(OI.compareBars(a, a), null);
+  assert.equal(OI.compareBars(a, null), null);
+  const view = OI.analyze([
     { time: 1, open: 1, high: 2, low: 1, close: 2, volume: 10, buy: 6, sell: 4, oiBtc: 100, oiUsd: 200, doi: null, closed: true },
     { time: 2, open: 2, high: 2, low: 1, close: 1, volume: 5, buy: 2, sell: 3, oiBtc: 90, oiUsd: 180, doi: -10, closed: false }
-  ];
-  const view = OI.analyze(bars, { flatFrac: 0.001, tail: 12 });
-  assert.equal(view.bars[0].dVol, null);
-  assert.equal(view.bars[1].dVol, -5);
-  assert.equal(view.bars[1].dVolPct, -0.5);
+  ], { flatFrac: 0.001, tail: 12 });
+  assert.equal(view.bars[0].dVol, undefined);
   assert.equal(view.last.closed, false);
 });
 
