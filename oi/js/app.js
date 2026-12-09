@@ -20,6 +20,8 @@
     view: null,
     gen: 0,
     sample: /(?:\?|&)sample=1(?:&|$)/.test(location.search),
+    compareOn: false,
+    pick: [],
     charts: null,
     stopKline: null,
     poll: 0,
@@ -139,7 +141,6 @@
     if (state.charts) return state.charts;
     const price = LW.createChart($('price'), chartOpts(false));
     const vol = LW.createChart($('vol'), chartOpts(false));
-    const dvolChart = LW.createChart($('dvol'), chartOpts(false));
     const oi = LW.createChart($('oi'), chartOpts(true));
     const candles = price.addCandlestickSeries({
       upColor: cssVar('--bid') || '#0f9d58',
@@ -154,12 +155,6 @@
       lastValueVisible: false,
       color: 'rgba(0,0,0,0)'
     });
-    const dvol = dvolChart.addHistogramSeries({
-      priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
-      priceLineVisible: false,
-      lastValueVisible: true
-    });
-    dvol.createPriceLine({ price: 0, color: cssVar('--flat') || '#8e8e93', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' });
     const oiLine = oi.addLineSeries({
       color: cssVar('--beam') || '#0071e3',
       lineWidth: 2,
@@ -174,7 +169,7 @@
     });
     oi.priceScale('doi').applyOptions({ scaleMargins: { top: 0.62, bottom: 0 } });
     oi.priceScale('right').applyOptions({ scaleMargins: { top: 0.08, bottom: 0.42 } });
-    const charts = [price, vol, dvolChart, oi];
+    const charts = [price, vol, oi];
     charts.forEach(function (chart) {
       chart.timeScale().subscribeVisibleLogicalRangeChange(function (range) {
         if (!range || state.sync) return;
@@ -205,15 +200,11 @@
           const bar = findBar(time);
           if (bar && bar.oiBtc != null) oi.setCrosshairPosition(bar.oiBtc, time, oiLine);
         }
-        if (time != null && chart !== dvolChart) {
-          const bar = findBar(time);
-          if (bar && bar.dVol != null) dvolChart.setCrosshairPosition(bar.dVol, time, dvol);
-        }
         state.sync = false;
         showReadout(time);
       });
     });
-    state.charts = { price: price, vol: vol, dvolChart: dvolChart, oi: oi, candles: candles, volume: volume, dvol: dvol, oiLine: oiLine, doi: doi };
+    state.charts = { price: price, vol: vol, oi: oi, candles: candles, volume: volume, oiLine: oiLine, doi: doi };
     return state.charts;
   }
   function findBar(time) {
@@ -232,7 +223,6 @@
       '买 ' + fmtQty(bar.buy),
       '卖 ' + fmtQty(bar.sell),
       '合计 ' + fmtQty(bar.volume),
-      OI.formatVolDelta(bar.dVol, bar.dVolPct, bar.closed === false),
       '持仓 ' + (bar.oiBtc == null ? '—' : fmtN(bar.oiBtc, 0) + ' BTC'),
       bar.oiUsd ? '≈ ' + fmtN(bar.oiUsd, 0) + ' U' : '',
       'Δ ' + (bar.doi == null ? '—' : (bar.doi > 0 ? '+' : '') + fmtN(bar.doi, 0)),
@@ -248,6 +238,7 @@
     if (!charts || !bars.length) return;
     paintTint(charts.price, bars);
     paintVol(charts.vol, bars);
+    paintMarks($('oi-canvas'), charts.oi);
   }
   function sizeCanvas(canvas) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -278,6 +269,36 @@
       box.ctx.fillRect(x - width / 2, 0, width, box.h);
     }
     box.ctx.globalAlpha = 1;
+    paintMarkLines(box, chart);
+  }
+  function paintMarks(canvas, chart) {
+    if (!canvas) return;
+    const box = sizeCanvas(canvas);
+    paintMarkLines(box, chart);
+  }
+  function paintMarkLines(box, chart) {
+    const picks = pickedBars();
+    const labels = ['A', 'B'];
+    const colors = [cssVar('--beam') || '#0071e3', cssVar('--amber') || '#b86e00'];
+    const ts = chart.timeScale();
+    box.ctx.save();
+    box.ctx.font = '700 12px -apple-system, "PingFang SC", sans-serif';
+    box.ctx.textBaseline = 'top';
+    for (let i = 0; i < picks.length; i++) {
+      const x = ts.timeToCoordinate(picks[i].time);
+      if (x == null) continue;
+      box.ctx.strokeStyle = colors[i];
+      box.ctx.lineWidth = 1.5;
+      box.ctx.setLineDash([4, 3]);
+      box.ctx.beginPath();
+      box.ctx.moveTo(x, 0);
+      box.ctx.lineTo(x, box.h);
+      box.ctx.stroke();
+      box.ctx.setLineDash([]);
+      box.ctx.fillStyle = colors[i];
+      box.ctx.fillText(labels[i], x + 4, 4);
+    }
+    box.ctx.restore();
   }
   function paintVol(chart, bars) {
     const canvas = $('vol-canvas');
@@ -291,7 +312,7 @@
       if (x == null) continue;
       if (bars[i].volume > max) max = bars[i].volume;
     }
-    if (!(max > 0)) return;
+    if (!(max > 0)) { paintMarkLines(box, chart); return; }
     const bid = cssVar('--bid') || '#0f9d58';
     const ask = cssVar('--ask') || '#d7263d';
     for (let i = 0; i < bars.length; i++) {
@@ -310,6 +331,7 @@
         box.ctx.strokeRect(x - width / 2, box.h - hb - hs, width, hb + hs);
       }
     }
+    paintMarkLines(box, chart);
   }
   function applyBars(bars, resetRange) {
     const charts = ensureCharts();
@@ -321,9 +343,6 @@
     }));
     charts.volume.setData(view.bars.map(function (b) {
       return { time: b.time, value: b.volume, color: 'rgba(0,0,0,0)' };
-    }));
-    charts.dvol.setData(view.bars.filter(function (b) { return b.dVol != null; }).map(function (b) {
-      return { time: b.time, value: b.dVol, color: b.dVol >= 0 ? (cssVar('--bid') || '#0f9d58') : (cssVar('--ask') || '#d7263d') };
     }));
     charts.oiLine.setData(view.bars.filter(function (b) { return b.oiBtc != null; }).map(function (b) {
       return { time: b.time, value: b.oiBtc };
@@ -353,7 +372,6 @@
       state.sync = true;
       charts.price.timeScale().setVisibleLogicalRange(range);
       charts.vol.timeScale().setVisibleLogicalRange(range);
-      charts.dvolChart.timeScale().setVisibleLogicalRange(range);
       charts.oi.timeScale().setVisibleLogicalRange(range);
       state.sync = false;
     }
@@ -378,8 +396,7 @@
       const doi = last.doi == null ? '—' : (last.doi > 0 ? '+' : '') + fmtN(last.doi, 1) + ' BTC';
       $('last-detail').textContent = note + '。价格 ' + fmtN(last.close, 1) + '，持仓变化 ' + doi
         + (last.oiUsd ? '，名义约 ' + fmtN(last.oiUsd, 0) + ' U' : '')
-        + '。主动买 ' + fmtQty(last.buy) + ' / 主动卖 ' + fmtQty(last.sell)
-        + '。' + OI.formatVolDelta(last.dVol, last.dVolPct, last.closed === false) + '。';
+        + '。主动买 ' + fmtQty(last.buy) + ' / 主动卖 ' + fmtQty(last.sell) + '。';
     }
     $('tail-title').textContent = '近 ' + state.tail + ' 根';
     const counts = view ? view.counts : {};
@@ -405,6 +422,7 @@
       if (lows) extra.push('新低且持仓下降 ' + lows + ' 根');
     } else extra.push('这段没有新高/新低背离');
     $('tail-extra').textContent = extra.join('。') + '。';
+    renderCompare();
     const fund = state.fund;
     $('fund').textContent = fund
       ? '资金费 ' + (fund.rate * 100).toFixed(4) + '%' + (fund.mark ? ' · 标记价 ' + fmtN(fund.mark, 1) : '')
@@ -423,7 +441,6 @@
     state.sync = true;
     state.charts.price.timeScale().setVisibleLogicalRange(range);
     state.charts.vol.timeScale().setVisibleLogicalRange(range);
-    state.charts.dvolChart.timeScale().setVisibleLogicalRange(range);
     state.charts.oi.timeScale().setVisibleLogicalRange(range);
     state.sync = false;
     paintOverlays();
@@ -450,7 +467,6 @@
     if (!last) return;
     charts.candles.update({ time: last.time, open: last.open, high: last.high, low: last.low, close: last.close });
     charts.volume.update({ time: last.time, value: last.volume, color: 'rgba(0,0,0,0)' });
-    if (last.dVol != null) charts.dvol.update({ time: last.time, value: last.dVol, color: last.dVol >= 0 ? (cssVar('--bid') || '#0f9d58') : (cssVar('--ask') || '#d7263d') });
     if (last.oiBtc != null) charts.oiLine.update({ time: last.time, value: last.oiBtc });
     if (last.doi != null && last.doi !== 0) charts.doi.update({ time: last.time, value: last.doi, color: COLORS[last.kind] || COLORS.flat });
     $('last').textContent = fmtN(last.close, 1);
@@ -580,6 +596,115 @@
     startPoll();
   }
 
+  function fmt8(sec) {
+    const d = new Date((Number(sec) + 8 * 3600) * 1000);
+    const p = function (n) { return String(n).padStart(2, '0'); };
+    return p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
+  }
+  function pickedBars() {
+    const bars = state.view ? state.view.bars : [];
+    const out = [];
+    for (let i = 0; i < state.pick.length; i++) {
+      for (let j = 0; j < bars.length; j++) {
+        if (bars[j].time === state.pick[i]) { out.push(bars[j]); break; }
+      }
+    }
+    return out;
+  }
+  function nearestBar(time) {
+    const bars = state.view ? state.view.bars : [];
+    const tf = OI.tfById(state.tf);
+    let best = null;
+    let dist = Infinity;
+    for (let i = 0; i < bars.length; i++) {
+      const d = Math.abs(bars[i].time - time);
+      if (d < dist) { dist = d; best = bars[i]; }
+    }
+    if (!best || dist > tf.sec / 2) return null;
+    return best;
+  }
+  function selectBar(time) {
+    const bar = nearestBar(time);
+    if (!bar) return;
+    if (state.pick.length >= 2) state.pick = [bar.time];
+    else if (state.pick.length === 1 && state.pick[0] === bar.time) return;
+    else state.pick.push(bar.time);
+    renderCompare();
+    paintOverlays();
+  }
+  function clearPick() {
+    state.pick = [];
+    renderCompare();
+    paintOverlays();
+  }
+  function renderCompare() {
+    const node = $('cmp-body');
+    if (!node) return;
+    const picks = pickedBars();
+    if (!picks.length) {
+      node.textContent = state.compareOn
+        ? '点一根 K 线作为 A，再点另一根作为 B。短点选择，拖动仍然是平移。'
+        : '打开「对比两根」，点一根作为 A，再点另一根作为 B。短点选择，拖动仍然是平移。';
+      return;
+    }
+    if (picks.length < 2) {
+      node.textContent = '已选 A ' + fmt8(picks[0].time) + (picks[0].closed === false ? ' · 未收盘' : '') + '。再点另一根作为 B。';
+      return;
+    }
+    const a = picks[0];
+    const b = picks[1];
+    const cmp = OI.compareBars(a, b);
+    function row(bar, name) {
+      return name + ' ' + fmt8(bar.time) + (bar.closed === false ? ' · 未收盘' : '')
+        + '\n收 ' + fmtN(bar.close, 1)
+        + ' · 量 ' + fmtQty(bar.volume)
+        + ' · 买 ' + fmtQty(bar.buy)
+        + ' · 卖 ' + fmtQty(bar.sell)
+        + ' · 持仓 ' + (bar.oiBtc == null ? '—' : fmtN(bar.oiBtc, 1) + ' BTC');
+    }
+    node.textContent = [
+      row(a, 'A'),
+      row(b, 'B'),
+      'B − A',
+      OI.formatDelta('量', cmp.volume.diff, cmp.volume.pct, 'BTC'),
+      OI.formatDelta('主动买', cmp.buy.diff, cmp.buy.pct, 'BTC'),
+      OI.formatDelta('主动卖', cmp.sell.diff, cmp.sell.pct, 'BTC'),
+      OI.formatDelta('持仓', cmp.oi.diff, cmp.oi.pct, 'BTC'),
+      OI.formatDelta('价格', cmp.close.diff, cmp.close.pct, 'U')
+    ].join('\n');
+  }
+  function bindCompare() {
+    const toggle = $('cmp-toggle');
+    toggle.addEventListener('click', function () {
+      state.compareOn = !state.compareOn;
+      toggle.setAttribute('aria-pressed', String(state.compareOn));
+      document.body.classList.toggle('compare-on', state.compareOn);
+      renderCompare();
+    });
+    $('cmp-clear').addEventListener('click', clearPick);
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (/INPUT|TEXTAREA|SELECT/.test((e.target && e.target.tagName) || '')) return;
+      clearPick();
+    });
+    const host = $('price');
+    let down = null;
+    host.addEventListener('pointerdown', function (e) {
+      if (!state.compareOn || (e.button != null && e.button !== 0)) return;
+      down = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    });
+    host.addEventListener('pointerup', function (e) {
+      if (!down || e.pointerId !== down.id || !state.charts) return;
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      down = null;
+      if (!state.compareOn || moved > 6) return;
+      const rect = host.getBoundingClientRect();
+      if (e.clientX > rect.right - 96) return;
+      let time = null;
+      try { time = state.charts.price.timeScale().coordinateToTime(e.clientX - rect.left); } catch (err) { time = null; }
+      if (typeof time === 'number') selectBar(time);
+    });
+  }
   function buildControls() {
     const tfs = $('tfs');
     OI.TFS.forEach(function (tf) {
@@ -616,6 +741,7 @@
       if (state.bars.length) applyBars(state.bars, false);
     });
     $('retry').addEventListener('click', load);
+    bindCompare();
     window.addEventListener('resize', paintOverlays);
   }
 
@@ -630,7 +756,9 @@
       banner: state.banner,
       kind: last ? last.kind : '',
       counts: state.view ? state.view.counts : null,
-      oi: state.oiNow
+      oi: state.oiNow,
+      pick: state.pick.slice(),
+      compare: document.getElementById('cmp-body') ? document.getElementById('cmp-body').textContent : ''
     };
   };
 })();

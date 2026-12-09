@@ -24,6 +24,8 @@
       <span>%</span>
     </label>
     <div class="seg" id="tails" role="group" aria-label="统计根数"></div>
+    <button type="button" id="cmp-toggle" aria-pressed="false">对比两根</button>
+    <button type="button" id="cmp-clear">清除</button>
     <span id="conn" class="pill" data-mode="wait">K线 · 未连接</span>
   </header>
   <p id="banner" class="banner" hidden>
@@ -55,18 +57,19 @@
           <canvas id="vol-canvas"></canvas>
         </div>
       </section>
-      <section class="pane dvol" aria-label="量差">
-        <div class="pane-h"><b>量差</b><span>ΔVolume · 这一根总成交量减去上一根，单位 BTC</span></div>
-        <div class="plot"><div id="dvol"></div></div>
-      </section>
       <section class="pane oi" aria-label="持仓量">
         <div class="pane-h"><b>持仓量</b><span>线是 BTC 持仓 · 柱是这一根的增减</span></div>
         <div class="plot">
           <div id="oi"></div>
+          <canvas id="oi-canvas"></canvas>
         </div>
       </section>
     </main>
     <aside class="side" aria-label="解读">
+      <section class="card" id="cmp-card">
+        <h2>A 到 B</h2>
+        <p id="cmp-body" class="detail">打开「对比两根」，点一根作为 A，再点另一根作为 B。短点选择，拖动仍然是平移。</p>
+      </section>
       <section class="card">
         <h2>最新一根</h2>
         <p id="last-kind" class="kind">—</p>
