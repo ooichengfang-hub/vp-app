@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#101318" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f3f4f6" media="(prefers-color-scheme: light)">
+<meta name="description" content="BTCUSDT 持仓量、成交量和价格。Binance U 本位公开数据，只读。">
+<link rel="icon" href="data:,">
+<title>BTCUSDT 持仓量</title>
+<link rel="stylesheet" href="./css/oi.css">
+</head>
+<body>
+<div class="app">
+  <header class="bar">
+    <a class="back" href="../index.html" aria-label="返回成交量分布">分布</a>
+    <a class="back" href="../dom/index.html">盘口</a>
+    <div class="brand"><b>BTCUSDT 持仓量</b><span>Binance U 本位 · 价格 · 成交 · OI</span></div>
+    <div class="px"><span id="last">—</span><span id="oi-now">持仓 —</span></div>
+    <div class="seg" id="tfs" role="group" aria-label="周期"></div>
+    <label class="flat">持平
+      <input id="flat" type="number" min="0.01" max="2" step="0.01" value="0.10" aria-label="持仓变化低于这个百分比算持平">
+      <span>%</span>
+    </label>
+    <div class="seg" id="tails" role="group" aria-label="统计根数"></div>
+    <span id="conn" class="pill" data-mode="wait">K线 · 未连接</span>
+  </header>
+  <p id="banner" class="banner" hidden>
+    <span id="banner-text"></span>
+    <button type="button" id="retry">重试</button>
+  </p>
+  <div class="legend" id="legend" aria-label="图例">
+    <span><i class="new-long"></i>价格↑ 持仓↑ 新多进场</span>
+    <span><i class="short-cover"></i>价格↑ 持仓↓ 空头回补</span>
+    <span><i class="new-short"></i>价格↓ 持仓↑ 新空进场</span>
+    <span><i class="long-close"></i>价格↓ 持仓↓ 多头平仓</span>
+    <span><i class="flat"></i>持平</span>
+    <span><i class="strong"></i>量 &gt; 1.5×20均 强</span>
+    <span><i class="div"></i>新高/新低且持仓下降 背离</span>
+  </div>
+  <div class="work">
+    <main class="charts">
+      <section class="pane price" aria-label="价格">
+        <div class="pane-h"><b>价格</b><span id="readout">移动光标看这一根</span></div>
+        <div class="plot">
+          <canvas id="tint"></canvas>
+          <div id="price"></div>
+        </div>
+      </section>
+      <section class="pane vol" aria-label="成交量">
+        <div class="pane-h"><b>成交量</b><span>绿主动买 · 红主动卖 · 柱高是合计</span></div>
+        <div class="plot">
+          <div id="vol"></div>
+          <canvas id="vol-canvas"></canvas>
+        </div>
+      </section>
+      <section class="pane dvol" aria-label="量差">
+        <div class="pane-h"><b>量差</b><span>ΔVolume · 这一根总成交量减去上一根，单位 BTC</span></div>
+        <div class="plot"><div id="dvol"></div></div>
+      </section>
+      <section class="pane oi" aria-label="持仓量">
+        <div class="pane-h"><b>持仓量</b><span>线是 BTC 持仓 · 柱是这一根的增减</span></div>
+        <div class="plot">
+          <div id="oi"></div>
+        </div>
+      </section>
+    </main>
+    <aside class="side" aria-label="解读">
+      <section class="card">
+        <h2>最新一根</h2>
+        <p id="last-kind" class="kind">—</p>
+        <p id="last-detail" class="detail">—</p>
+      </section>
+      <section class="card">
+        <h2 id="tail-title">近 12 根</h2>
+        <ul id="counts" class="counts"></ul>
+        <p id="tail-extra" class="detail">—</p>
+      </section>
+      <section class="card">
+        <h2>资金费 · 多空比</h2>
+        <p id="fund" class="detail">资金费 —</p>
+        <p id="ls" class="detail">账户多空比 —</p>
+      </section>
+      <p class="foot">持仓历史大约保留 30 天，单次最多 500 根，会分页。5 分钟最多取 10 页，避免打满频率。K 线主动买来自 takerBuyBaseVolume，主动卖是总量减去主动买。</p>
+    </aside>
+  </div>
+</div>
+<script src="../terminal/js/vendor/lightweight-charts.standalone.production.js"></script>
+<script src="./js/oi.js"></script>
+<script src="./js/app.js"></script>
+</body>
+</html>
