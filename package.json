@@ -2,7 +2,7 @@
   "name": "vp-app",
   "private": true,
   "scripts": {
-    "test": "node --test test/liq.test.js test/smc.test.js test/book.test.js test/drawings.test.js test/heatmap.test.js test/boxvol.test.js test/oi.test.js",
+    "test": "node --test test/liq.test.js test/smc.test.js test/book.test.js test/drawings.test.js test/heatmap.test.js test/boxvol.test.js test/oi.test.js test/flow.test.js",
     "test:ui": "node test/browser.mjs"
   },
   "devDependencies": {
