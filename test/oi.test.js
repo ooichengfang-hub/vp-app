@@ -27,6 +27,24 @@ test('klines split taker buy from the base volume and OI history aligns to the c
   assert.equal(OI.pagesFor(86400), 1);
 });
 
+test('volume difference is this bar minus the previous bar, with the percent change', () => {
+  assert.deepEqual(OI.volumeDelta(5, 10), { diff: -5, pct: -0.5 });
+  assert.deepEqual(OI.volumeDelta(15, 10), { diff: 5, pct: 0.5 });
+  assert.equal(OI.volumeDelta(5, null).diff, null);
+  assert.equal(OI.volumeDelta(5, 0).pct, null);
+  assert.equal(OI.formatVolDelta(-5, -0.5, false), '量差 -5.00 BTC (-50%)');
+  assert.equal(OI.formatVolDelta(5, 0.5, true), '量差 +5.00 BTC (+50%) · 未收盘');
+  const bars = [
+    { time: 1, open: 1, high: 2, low: 1, close: 2, volume: 10, buy: 6, sell: 4, oiBtc: 100, oiUsd: 200, doi: null, closed: true },
+    { time: 2, open: 2, high: 2, low: 1, close: 1, volume: 5, buy: 2, sell: 3, oiBtc: 90, oiUsd: 180, doi: -10, closed: false }
+  ];
+  const view = OI.analyze(bars, { flatFrac: 0.001, tail: 12 });
+  assert.equal(view.bars[0].dVol, null);
+  assert.equal(view.bars[1].dVol, -5);
+  assert.equal(view.bars[1].dVolPct, -0.5);
+  assert.equal(view.last.closed, false);
+});
+
 test('price and open-interest direction classify the bar, and a tiny change is flat', () => {
   assert.equal(OI.classify(110, 100, 5, 1000, 0.001), 'new-long');
   assert.equal(OI.classify(110, 100, -5, 1000, 0.001), 'short-cover');

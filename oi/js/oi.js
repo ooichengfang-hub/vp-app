@@ -186,6 +186,17 @@
     }
     return bars;
   }
+  function volumeDelta(volume, prevVolume) {
+    if (!Number.isFinite(volume) || prevVolume == null || !Number.isFinite(prevVolume)) return { diff: null, pct: null };
+    const diff = volume - prevVolume;
+    return { diff: diff, pct: prevVolume > 0 ? diff / prevVolume : null };
+  }
+  function formatVolDelta(diff, pct, open) {
+    if (diff == null || !Number.isFinite(diff)) return '量差 —';
+    const body = '量差 ' + (diff > 0 ? '+' : '') + diff.toFixed(2) + ' BTC';
+    const pctText = pct == null || !Number.isFinite(pct) ? '' : ' (' + (pct > 0 ? '+' : '') + (pct * 100).toFixed(0) + '%)';
+    return body + pctText + (open ? ' · 未收盘' : '');
+  }
   function classify(close, prevClose, doi, oiBtc, flatFrac) {
     const flat = flatFrac > 0 ? flatFrac : 0;
     if (!(prevClose > 0) || !(close > 0) || doi == null || !(oiBtc > 0)) return 'na';
@@ -233,10 +244,12 @@
     for (let i = 0; i < bars.length; i++) {
       const bar = bars[i];
       const prev = i > 0 ? bars[i - 1].close : null;
+      const vd = volumeDelta(bar.volume, i > 0 ? bars[i - 1].volume : null);
       out.push({
         time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close,
         volume: bar.volume, buy: bar.buy, sell: bar.sell, quote: bar.quote,
         oiBtc: bar.oiBtc, oiUsd: bar.oiUsd, doi: bar.doi,
+        dVol: vd.diff, dVolPct: vd.pct, closed: bar.closed !== false,
         kind: classify(bar.close, prev, bar.doi, bar.oiBtc, flat),
         strong: isStrong(bars, i, volLen, volMult),
         div: divergence(bars, i, divLook, flat)
@@ -296,6 +309,7 @@
     klineUrl: klineUrl, oiHistUrl: oiHistUrl, oiUrl: oiUrl, premiumUrl: premiumUrl, lsUrl: lsUrl, klineWs: klineWs,
     parseKline: parseKline, parseKlines: parseKlines, parseOiHist: parseOiHist, parseOpenInterest: parseOpenInterest,
     parsePremium: parsePremium, parseLongShort: parseLongShort, parseKlineEvent: parseKlineEvent,
-    merge: merge, classify: classify, isStrong: isStrong, divergence: divergence, analyze: analyze, sampleBars: sampleBars
+    merge: merge, volumeDelta: volumeDelta, formatVolDelta: formatVolDelta,
+    classify: classify, isStrong: isStrong, divergence: divergence, analyze: analyze, sampleBars: sampleBars
   };
 });
