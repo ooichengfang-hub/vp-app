@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#101318" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f3f4f6" media="(prefers-color-scheme: light)">
+<meta name="description" content="BTCUSDT 扫流动性：摆动高低点被插针或突破回踩。只读公开 K 线。">
+<link rel="icon" href="data:,">
+<title>BTCUSDT 扫流动性</title>
+<link rel="stylesheet" href="./css/sweep.css">
+</head>
+<body>
+<div class="app">
+  <header class="bar">
+    <a class="back" href="../index.html">分布</a>
+    <a class="back" href="../dom/index.html">盘口</a>
+    <a class="back" href="../flow/index.html">CVD爆仓</a>
+    <div class="brand"><b>BTCUSDT 扫流动性</b><span>摆动高点 / 低点 · 插针与突破回踩</span></div>
+    <div class="px"><span id="last">—</span><span id="sweep-now">扫单 —</span></div>
+    <div class="seg" id="tfs" role="group" aria-label="周期"></div>
+    <span id="conn" class="pill" data-mode="wait">未连接</span>
+  </header>
+  <div class="tools">
+    <div class="seg" id="modes" role="group" aria-label="模式">
+      <button type="button" data-mode="wicks" aria-pressed="true" title="Only Wicks">仅插针</button>
+      <button type="button" data-mode="retest" aria-pressed="false" title="Only Outbreaks &amp; Retest">仅回踩</button>
+      <button type="button" data-mode="both" aria-pressed="false" title="Wicks + Outbreaks &amp; Retest">插针+回踩</button>
+    </div>
+    <label>摆动周期 <input id="len" type="number" min="1" max="30" step="1" value="5" inputmode="numeric"></label>
+    <label><input id="extend" type="checkbox" checked> 延伸扫单区</label>
+    <label>最大延伸 <input id="max-bars" type="number" min="10" max="1000" step="10" value="300" inputmode="numeric"></label>
+    <label><input id="show-levels" type="checkbox" checked> 显示未扫水平</label>
+  </div>
+  <p id="banner" class="banner" hidden><span id="banner-text"></span><button type="button" id="retry">重试</button></p>
+  <p class="note">点线是插针扫单，虚线是突破后的回踩。红框是看跌扫单区，绿框是看涨扫单区。未收盘的扫单会标出来，这根没收完之前它可能消失。</p>
+  <div class="work">
+    <main class="charts">
+      <section class="pane price" aria-label="价格">
+        <div class="pane-h"><b>价格</b><span id="readout">移动光标看这一根</span></div>
+        <div class="plot"><div id="price"></div><canvas id="overlay"></canvas></div>
+      </section>
+    </main>
+    <aside class="side">
+      <section class="card">
+        <h2>最近扫单</h2>
+        <ul id="sweep-list" class="sweep-list"></ul>
+      </section>
+      <section class="card">
+        <h2>未扫水平</h2>
+        <p id="levels" class="detail">—</p>
+      </section>
+      <section class="card">
+        <h2>图例</h2>
+        <p class="detail">点线：插针扫单，从摆动点连到扫到它的那根。针尖还有大约 3 根短点线，标出扫到的极值。
+虚线：先收盘突破，再插针回来并收在突破的一侧。
+红框：看跌扫单区。收盘站上框顶就记已回补。
+绿框：看涨扫单区。收盘跌破框底就记已回补。
+淡线：还没被扫到的摆动高点和低点，向右延伸。延伸勾上时，扫单区最多画到设定的 K 线数。</p>
+      </section>
+      <p class="foot">K 线优先用 Binance U 本位公开接口。fapi 被拒绝时改用 data-api.binance.vision 的现货 K 线，并在上面提示。实时 K 线走 fstream 的 /market。不下单，没有密钥。</p>
+    </aside>
+  </div>
+</div>
+<script src="../terminal/js/vendor/lightweight-charts.standalone.production.js"></script>
+<script src="./js/sweep.js"></script>
+<script src="./js/app.js"></script>
+</body>
+</html>
