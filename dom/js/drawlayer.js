@@ -45,6 +45,15 @@
     let drag = null;
     let clearArm = 0;
     let rafNote = 0;
+    const Alerts = typeof window !== 'undefined' ? window.DOM_ALERTS : null;
+    let armNew = true;
+    let soundOn = true;
+    let bufferPct = 0.15;
+    let prevPrice = null;
+    let audioCtx = null;
+    let flashTimer = 0;
+    const recent = [];
+    const alertUi = {};
 
     function xOfTime(time) {
       const direct = chart.timeScale().timeToCoordinate(time);
@@ -159,11 +168,13 @@
           continue;
         }
         if (d.type === 'hline' && !d.preview) {
-          if (d.id === selected) paintHandles(d, map, box);
+          paintAlert(d, map, box);
           continue;
         }
         paint(d, map, box, d.id === selected || d.preview);
+        if (!d.preview) paintAlert(d, map, box);
       }
+      syncAlertBar();
       if (selected) {
         const sel = find(selected);
         if (sel && sel.type === 'hline') paintHandles(sel, map, box);
@@ -426,7 +437,7 @@
         A = { time: snapTime(A.time), price: A.price };
         B = { time: snapTime(B.time), price: B.price };
       }
-      const drawing = Lib.createDrawing(tool, color, A, B, extend, vpRows);
+      const drawing = Lib.createDrawing(tool, color, A, B, extend, vpRows, armNew);
       if (!drawing) return;
       drawings.push(drawing);
       selected = drawing.id;
@@ -511,6 +522,14 @@
           if (cur.b) cur.b = { time: snapTime(cur.b.time), price: cur.b.price };
           cur._key = '';
         }
+        if (cur && drag.origin && Alerts && Alerts.isAlertable(cur.type)) {
+          const sameA = cur.a.time === drag.origin.a.time && cur.a.price === drag.origin.a.price;
+          const sameB = !cur.b || !drag.origin.b || (cur.b.time === drag.origin.b.time && cur.b.price === drag.origin.b.price);
+          if ((!sameA || !sameB) && cur.alertTriggered) {
+            cur.alertTriggered = false;
+            cur.alertTriggeredAt = 0;
+          }
+        }
         drag = null;
         save();
         render();
@@ -540,6 +559,231 @@
       }
       if (Lib.createDrawing(tool, color, draft.a, pt, extend, vpRows)) commit(draft.a, pt);
       draft = null;
+    }
+    function paintBell(x, y, dim, checked) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.globalAlpha = dim ? 0.4 : 1;
+      ctx.fillStyle = '#f5c451';
+      ctx.strokeStyle = '#1d1d1f';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(-6, 4);
+      ctx.quadraticCurveTo(-6, -6, 0, -7);
+      ctx.quadraticCurveTo(6, -6, 6, 4);
+      ctx.lineTo(-6, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 6, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      if (checked) {
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = '#2ee59d';
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(6, -8);
+        ctx.lineTo(10, -4);
+        ctx.lineTo(16, -12);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    function paintAlert(d, map, box) {
+      if (!Alerts || !Alerts.isAlertable(d.type) || !d.alertEnabled) return;
+      const now = Date.now();
+      const flashing = d._flashUntil > now;
+      if (flashing) {
+        const geom = Lib.screenGeom(d, map, box.w, box.h);
+        ctx.save();
+        ctx.strokeStyle = d.color;
+        ctx.globalAlpha = 0.9;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        for (let i = 0; i < geom.lines.length; i++) {
+          ctx.moveTo(geom.lines[i].x1, geom.lines[i].y1);
+          ctx.lineTo(geom.lines[i].x2, geom.lines[i].y2);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+      const yPrice = d.type === 'trend' ? (Alerts.priceAt(d, now / 1000) || d.a.price) : d.a.price;
+      const y = map.y(yPrice);
+      if (y == null) return;
+      let x = map.x(d.a.time);
+      if (x == null || !Number.isFinite(x)) x = 28;
+      if (d.type === 'trend' && d.b) {
+        const x2 = map.x(d.b.time);
+        if (x2 != null) x = (x + x2) / 2;
+      } else if (d.type === 'hray') x += 18;
+      x = Math.max(16, Math.min(box.w - 36, x));
+      const by = Math.max(14, Math.min(box.h - 14, y - 16));
+      paintBell(x, by, d.alertTriggered && !flashing, d.alertTriggered === true);
+    }
+    function loadPrefs() {
+      if (!Alerts) return;
+      try {
+        const raw = JSON.parse(localStorage.getItem(Alerts.PREF_KEY) || '{}');
+        if (raw && raw.armNew === false) armNew = false;
+        if (raw && raw.soundOn === false) soundOn = false;
+        const n = Number(raw && raw.bufferPct);
+        if (n >= 0.05 && n <= 2) bufferPct = n;
+      } catch (e) {}
+    }
+    function savePrefs() {
+      if (!Alerts) return;
+      try {
+        localStorage.setItem(Alerts.PREF_KEY, JSON.stringify({ armNew: armNew, soundOn: soundOn, bufferPct: bufferPct }));
+      } catch (e) {}
+    }
+    function unlockAudio() {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    }
+    function chime() {
+      if (!soundOn || !audioCtx) return;
+      const t0 = audioCtx.currentTime;
+      function tone(freq, when) {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, when);
+        gain.gain.exponentialRampToValueAtTime(0.18, when + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.28);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(when);
+        osc.stop(when + 0.3);
+      }
+      tone(880, t0);
+      tone(1320, t0 + 0.16);
+    }
+    function fmtPx(n) {
+      if (!Number.isFinite(n)) return '—';
+      return n.toLocaleString('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    }
+    function ensureToastRoot() {
+      let root = document.getElementById('alert-toasts');
+      if (root) return root;
+      root = document.createElement('div');
+      root.id = 'alert-toasts';
+      root.className = 'alert-toasts';
+      root.setAttribute('aria-live', 'assertive');
+      document.body.appendChild(root);
+      return root;
+    }
+    function showToast(title, body) {
+      const root = ensureToastRoot();
+      const node = document.createElement('div');
+      node.className = 'alert-toast';
+      node.setAttribute('role', 'status');
+      const text = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = title;
+      const sub = document.createElement('span');
+      sub.textContent = body;
+      text.append(strong, sub);
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.textContent = '关闭';
+      close.addEventListener('click', function () { node.remove(); });
+      node.append(text, close);
+      root.appendChild(node);
+      setTimeout(function () { if (node.isConnected) node.remove(); }, 8000);
+    }
+    function syncRecent() {
+      const pop = alertUi.pop;
+      if (!pop) return;
+      pop.replaceChildren();
+      if (!recent.length) {
+        const empty = document.createElement('p');
+        empty.textContent = '还没有提醒';
+        pop.appendChild(empty);
+        return;
+      }
+      recent.forEach(function (item) {
+        const row = document.createElement('p');
+        const strong = document.createElement('strong');
+        strong.textContent = item.title;
+        const sub = document.createElement('span');
+        sub.textContent = item.body;
+        row.append(strong, sub);
+        pop.appendChild(row);
+      });
+    }
+    function announce(drawing, direction, level, price, now, tag) {
+      if (!Alerts) return;
+      const title = (tag ? tag + ' · ' : '') + Alerts.label(drawing.type, direction);
+      const body = '目标 ' + fmtPx(level) + ' · 触发 ' + fmtPx(price) + ' · ' + Alerts.clock8(now);
+      recent.unshift({ title: title, body: body, at: now });
+      if (recent.length > 20) recent.pop();
+      showToast(title, body);
+      if (soundOn) chime();
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try { new Notification(title, { body: body, tag: drawing.id || 'line-alert' }); } catch (e) {}
+      }
+      syncRecent();
+    }
+    function onPrice(price, nowMs, meta) {
+      if (!Alerts) return;
+      const curr = Number(price);
+      const now = nowMs > 0 ? nowMs : Date.now();
+      if (!(curr > 0)) return;
+      const prev = prevPrice;
+      prevPrice = curr;
+      const nowSec = now / 1000;
+      let changed = false;
+      let flashed = false;
+      for (let i = 0; i < drawings.length; i++) {
+        const d = drawings[i];
+        if (!Alerts.isAlertable(d.type)) continue;
+        const level = Alerts.priceAt(d, nowSec);
+        const result = Alerts.evaluate(d, prev, curr, now, level, { buffer: bufferPct / 100 });
+        if (result.alert.alertTriggered !== d.alertTriggered || result.alert.alertTriggeredAt !== d.alertTriggeredAt) {
+          d.alertTriggered = result.alert.alertTriggered;
+          d.alertTriggeredAt = result.alert.alertTriggeredAt;
+          changed = true;
+        }
+        if (!result.fire) continue;
+        d._flashUntil = now + 1200;
+        flashed = true;
+        announce(d, result.direction, level, curr, now, meta && meta.simulated ? '模拟' : '');
+      }
+      if (changed) save();
+      if (flashed || changed) {
+        render();
+        if (flashed) {
+          clearTimeout(flashTimer);
+          flashTimer = setTimeout(render, 1200);
+        }
+      }
+    }
+    function setMode(mode) {
+      const d = selected ? find(selected) : null;
+      if (!d || !Alerts || !Alerts.isAlertable(d.type)) return;
+      d.alertMode = mode === 'repeat' ? 'repeat' : 'once';
+      save();
+      syncAlertBar();
+    }
+    function syncAlertBar() {
+      const d = selected ? find(selected) : null;
+      const on = !!(d && Alerts && Alerts.isAlertable(d.type));
+      if (alertUi.box) alertUi.box.hidden = !on;
+      if (!on) return;
+      if (alertUi.enabled) alertUi.enabled.setAttribute('aria-pressed', String(d.alertEnabled === true));
+      if (alertUi.once) alertUi.once.setAttribute('aria-pressed', String(d.alertMode !== 'repeat'));
+      if (alertUi.repeat) alertUi.repeat.setAttribute('aria-pressed', String(d.alertMode === 'repeat'));
+      if (alertUi.reset) alertUi.reset.disabled = d.alertTriggered !== true;
+    }
+    function syncNotify() {
+      if (!alertUi.notify) return;
+      const perm = typeof Notification === 'undefined' ? 'denied' : Notification.permission;
+      alertUi.notify.setAttribute('aria-pressed', String(perm === 'granted'));
+      alertUi.notify.textContent = perm === 'granted' ? '通知已开' : perm === 'denied' ? '通知被拒' : '系统通知';
     }
     function buildBar() {
       bar.replaceChildren();
@@ -600,6 +844,118 @@
         btn.addEventListener('click', function () { selectColor(c); });
         bar.appendChild(btn);
       });
+      loadPrefs();
+      const arm = toggle('新画线开提醒', '新画的水平线、射线和趋势线立刻打开提醒', function (on) {
+        armNew = on;
+        savePrefs();
+      });
+      arm.setAttribute('aria-pressed', String(armNew));
+      alertUi.arm = arm;
+      bar.appendChild(arm);
+      const sound = toggle('声音', '触及画线时播放提示音', function (on) {
+        soundOn = on;
+        savePrefs();
+      });
+      sound.setAttribute('aria-pressed', String(soundOn));
+      alertUi.sound = sound;
+      bar.appendChild(sound);
+      const test = document.createElement('button');
+      test.type = 'button';
+      test.textContent = '测试提醒';
+      test.title = '试听声音，并弹出一条测试横幅';
+      test.addEventListener('click', function () {
+        unlockAudio();
+        announce({ id: 'test', type: 'hline' }, 'up', 100, 100.1, Date.now(), '测试');
+      });
+      bar.appendChild(test);
+      const notify = document.createElement('button');
+      notify.type = 'button';
+      notify.textContent = '系统通知';
+      notify.title = '允许浏览器在这个标签页退到后台时弹出通知';
+      notify.addEventListener('click', function () {
+        if (typeof Notification === 'undefined') return;
+        Notification.requestPermission().then(syncNotify);
+      });
+      alertUi.notify = notify;
+      bar.appendChild(notify);
+      const recentBtn = document.createElement('button');
+      recentBtn.type = 'button';
+      recentBtn.textContent = '最近提醒';
+      recentBtn.title = '最近触发的提醒';
+      recentBtn.setAttribute('aria-expanded', 'false');
+      const pop = document.createElement('div');
+      pop.className = 'alert-pop';
+      pop.hidden = true;
+      alertUi.pop = pop;
+      recentBtn.addEventListener('click', function () {
+        pop.hidden = !pop.hidden;
+        recentBtn.setAttribute('aria-expanded', String(!pop.hidden));
+        if (!pop.hidden) syncRecent();
+      });
+      const recentWrap = document.createElement('span');
+      recentWrap.className = 'alert-recent';
+      recentWrap.append(recentBtn, pop);
+      bar.appendChild(recentWrap);
+      const box = document.createElement('span');
+      box.className = 'alert-box';
+      box.hidden = true;
+      const enabled = toggle('提醒', '这条线触及或穿过时提醒', function (on) {
+        const d = selected ? find(selected) : null;
+        if (!d) return;
+        d.alertEnabled = on;
+        if (!on) { d.alertTriggered = false; d.alertTriggeredAt = 0; }
+        save();
+        render();
+      });
+      const once = document.createElement('button');
+      once.type = 'button';
+      once.textContent = '仅一次';
+      once.title = '触发后就停，直到按重置提醒';
+      once.addEventListener('click', function () { setMode('once'); });
+      const repeat = document.createElement('button');
+      repeat.type = 'button';
+      repeat.textContent = '每次';
+      repeat.title = '触发后再过 15 秒，或价格离开这条线达到离开百分比，可以再响';
+      repeat.addEventListener('click', function () { setMode('repeat'); });
+      const away = document.createElement('label');
+      away.className = 'alert-away';
+      away.append('离开');
+      const awayInput = document.createElement('input');
+      awayInput.type = 'number';
+      awayInput.min = '0.05';
+      awayInput.max = '2';
+      awayInput.step = '0.05';
+      awayInput.value = String(bufferPct);
+      awayInput.title = '价格离开画线多少百分比后，每次提醒可以再响';
+      awayInput.addEventListener('change', function () {
+        const n = Number(awayInput.value);
+        bufferPct = n >= 0.05 && n <= 2 ? n : 0.15;
+        awayInput.value = String(bufferPct);
+        savePrefs();
+      });
+      away.append(awayInput, '%');
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.textContent = '重置提醒';
+      reset.title = '这条线已经响过，按这里重新打开';
+      reset.disabled = true;
+      reset.addEventListener('click', function () {
+        const d = selected ? find(selected) : null;
+        if (!d) return;
+        d.alertTriggered = false;
+        d.alertTriggeredAt = 0;
+        save();
+        render();
+      });
+      alertUi.box = box;
+      alertUi.enabled = enabled;
+      alertUi.once = once;
+      alertUi.repeat = repeat;
+      alertUi.reset = reset;
+      box.append(enabled, once, repeat, away, reset);
+      bar.appendChild(box);
+      syncNotify();
+      syncRecent();
       const del = document.createElement('button');
       del.type = 'button';
       del.textContent = '删除';
@@ -656,6 +1012,7 @@
       }
     });
     try { chart.timeScale().subscribeVisibleLogicalRangeChange(function () { render(); }); } catch (e) {}
+    document.addEventListener('pointerdown', unlockAudio);
     buildBar();
     load();
     applyChartMode();
@@ -663,17 +1020,37 @@
 
     const api = {
       render: render,
+      onPrice: onPrice,
+      primePrice: function (price) {
+        const n = Number(price);
+        if (n > 0) prevPrice = n;
+      },
+      placeLine: function (spec) {
+        const specIn = spec || {};
+        const drawing = Lib.createDrawing(specIn.type, specIn.color || color, specIn.a, specIn.b || null, specIn.extend === true, vpRows, specIn.alertEnabled !== false);
+        if (!drawing) return null;
+        drawings.push(drawing);
+        selected = drawing.id;
+        save();
+        render();
+        return drawing.id;
+      },
       status: function () {
         return {
           tool: tool,
           count: drawings.length,
           selected: selected,
           types: drawings.map(function (d) { return d.type; }),
-          magnet: magnet
+          magnet: magnet,
+          armed: drawings.filter(function (d) { return d.alertEnabled && !d.alertTriggered; }).length,
+          triggered: drawings.filter(function (d) { return d.alertTriggered; }).length
         };
       }
     };
-    if (typeof window !== 'undefined') window.__drawStatus = api.status;
+    if (typeof window !== 'undefined') {
+      window.__drawStatus = api.status;
+      window.__drawApi = api;
+    }
     return api;
   }
 

@@ -38,6 +38,7 @@
     const b = point(raw.b);
     if (pointsNeeded(raw.type) === 2 && !b) return null;
     const color = COLORS.indexOf(raw.color) >= 0 ? raw.color : COLORS[0];
+    const at = Number(raw.alertTriggeredAt);
     return {
       id: typeof raw.id === 'string' && raw.id ? raw.id : '',
       type: raw.type,
@@ -45,7 +46,11 @@
       a: a,
       b: pointsNeeded(raw.type) === 2 ? b : null,
       extend: raw.extend === true && raw.type === 'trend',
-      rows: raw.type === 'vp' ? clampRows(raw.rows) : 24
+      rows: raw.type === 'vp' ? clampRows(raw.rows) : 24,
+      alertEnabled: raw.alertEnabled === true,
+      alertMode: raw.alertMode === 'repeat' ? 'repeat' : 'once',
+      alertTriggered: raw.alertTriggered === true && raw.alertEnabled === true,
+      alertTriggeredAt: Number.isFinite(at) && at > 0 ? at : 0
     };
   }
   function distinct(a, b, type) {
@@ -53,7 +58,7 @@
     if (type === 'vp') return Number.isFinite(a.time) && Number.isFinite(b.time);
     return Math.abs(a.time - b.time) >= 1 || Math.abs(a.price - b.price) >= 0.05;
   }
-  function createDrawing(type, color, a, b, extend, rows) {
+  function createDrawing(type, color, a, b, extend, rows, alertOn) {
     const drawing = normalize({
       id: 'd' + Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36),
       type: type,
@@ -61,7 +66,11 @@
       a: a,
       b: b || null,
       extend: extend === true && type === 'trend',
-      rows: rows
+      rows: rows,
+      alertEnabled: alertOn !== false && (type === 'hline' || type === 'hray' || type === 'trend'),
+      alertMode: 'once',
+      alertTriggered: false,
+      alertTriggeredAt: 0
     });
     if (!drawing) return null;
     if (drawing.b && !distinct(drawing.a, drawing.b, drawing.type)) return null;
@@ -72,7 +81,11 @@
       id: d.id, type: d.type, color: d.color, extend: d.extend === true,
       rows: d.type === 'vp' ? clampRows(d.rows) : 24,
       a: { time: d.a.time, price: d.a.price },
-      b: d.b ? { time: d.b.time, price: d.b.price } : null
+      b: d.b ? { time: d.b.time, price: d.b.price } : null,
+      alertEnabled: d.alertEnabled === true,
+      alertMode: d.alertMode === 'repeat' ? 'repeat' : 'once',
+      alertTriggered: d.alertTriggered === true,
+      alertTriggeredAt: d.alertTriggeredAt > 0 ? d.alertTriggeredAt : 0
     };
   }
   function translate(drawing, dTime, dPrice) {
