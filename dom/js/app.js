@@ -354,6 +354,7 @@
         if (tick != null) H.addPrint(state.heat, { id: tr.id, tick: tick, time: tr.time || now, qty: tr.qty, side: tr.side }, now);
         B.pushTrade(state.tape, { price: tr.price, qty: tr.qty, side: tr.side, t: tr.time || now }, now);
         state.lastPx = tr.price;
+        if (state.drawLayer && state.drawLayer.onPrice) state.drawLayer.onPrice(tr.price, tr.time || now);
         state.lastSide = tr.side;
         const v = view();
         if (v.book) B.absorbOnTrade(state.absorb, tr, v.book, state.group, now);
@@ -458,6 +459,7 @@
     try {
       state.candle.update(barPoint(bar));
       state.volume.update(volPoint(bar));
+      if (state.drawLayer && state.drawLayer.onPrice && bar.close > 0) state.drawLayer.onPrice(bar.close, Date.now());
     } catch (e) {
       paintChart(state.bars);
     }
