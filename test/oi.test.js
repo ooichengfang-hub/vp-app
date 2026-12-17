@@ -85,6 +85,76 @@ test('volume above 1.5x the previous 20 bars is strong, and a new high with fall
   assert.equal(view.tail, 12);
 });
 
+function trendBar(volume, open, close, closed) {
+  const buy = volume * 0.6;
+  return { time: volume, open: open, high: Math.max(open, close), low: Math.min(open, close), close: close, volume: volume, buy: buy, sell: volume - buy, closed: closed !== false };
+}
+
+test('volume trend is a least-squares slope, splits the halves, and drops a live bar', () => {
+  const up = [
+    trendBar(10, 100, 101),
+    trendBar(20, 101, 102),
+    trendBar(30, 102, 104),
+    trendBar(40, 104, 110)
+  ];
+  const rising = OI.volumeTrend(up, 0.03);
+  assert.equal(rising.ok, true);
+  assert.equal(rising.n, 4);
+  assert.equal(rising.slope, 10);
+  assert.equal(rising.r2, 1);
+  assert.equal(rising.strength, '明显');
+  assert.equal(rising.firstAvg, 15);
+  assert.equal(rising.secondAvg, 35);
+  assert.ok(Math.abs(rising.halfPct - (20 / 15)) < 1e-9);
+  assert.equal(rising.slopePct, 10 / 25);
+  assert.equal(rising.verdict, 'up');
+  assert.equal(rising.verdictLabel, '放量趋势');
+  assert.equal(rising.buyDir, '上升');
+  assert.equal(rising.combo, '价涨量增');
+  assert.equal(rising.priceDiff, 10);
+  const down = OI.volumeTrend([
+    trendBar(40, 110, 108),
+    trendBar(30, 108, 106),
+    trendBar(20, 106, 104),
+    trendBar(10, 104, 100)
+  ], 0.03);
+  assert.equal(down.verdict, 'down');
+  assert.equal(down.combo, '价跌量缩');
+  assert.equal(down.comboNote, '下跌动能减弱');
+  const mild = OI.volumeTrend([
+    trendBar(100, 100, 100),
+    trendBar(101, 100, 100),
+    trendBar(102, 100, 100),
+    trendBar(103, 100, 100)
+  ], 0.03);
+  assert.equal(mild.verdict, 'flat');
+  assert.equal(mild.verdictLabel, '不明显');
+  assert.equal(OI.volumeTrend([
+    trendBar(100, 100, 100),
+    trendBar(101, 100, 100),
+    trendBar(102, 100, 100),
+    trendBar(103, 100, 100)
+  ], 0.005).verdict, 'up');
+  const live = up.concat([trendBar(1, 110, 90, false)]);
+  const kept = OI.volumeTrend(live, 0.03);
+  assert.equal(kept.excludedLive, true);
+  assert.equal(kept.n, 4);
+  assert.equal(kept.slope, 10);
+  assert.equal(kept.priceDiff, 10);
+  assert.equal(OI.volumeTrend(live.slice(0, 2).concat([trendBar(1, 1, 1, false)]), 0.03).ok, false);
+  const odd = OI.volumeTrend([
+    trendBar(1, 1, 1),
+    trendBar(2, 1, 1),
+    trendBar(3, 1, 1),
+    trendBar(4, 1, 1),
+    trendBar(5, 1, 1)
+  ], 0.03);
+  assert.equal(odd.firstAvg, 1.5);
+  assert.equal(odd.secondAvg, 4);
+  const page = fs.readFileSync(path.join(__dirname, '..', 'oi', 'index.html'), 'utf8');
+  assert.match(page, /量趋势/);
+});
+
 test('a live kline event keeps taker buy, and the main page links to this view', () => {
   const ev = OI.parseKlineEvent({ e: 'kline', s: 'BTCUSDT', k: { t: 1_700_000_000_000, o: '1', h: '2', l: '1', c: '1.5', v: '8', q: '12', V: '5', i: '5m', x: false } }, '5m');
   assert.equal(ev.bar.buy, 5);

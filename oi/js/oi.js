@@ -196,6 +196,118 @@
     const pctText = pct == null || !Number.isFinite(pct) ? '' : ' (' + (pct > 0 ? '+' : '') + (pct * 100).toFixed(2) + '%)';
     return label + ' ' + (diff > 0 ? '+' : '') + diff.toFixed(2) + (unit ? ' ' + unit : '') + pctText;
   }
+  function regress(values) {
+    const n = values.length;
+    let sumX = 0;
+    let sumY = 0;
+    let sumXX = 0;
+    let sumXY = 0;
+    for (let i = 0; i < n; i++) {
+      const y = Number(values[i]);
+      sumX += i;
+      sumY += y;
+      sumXX += i * i;
+      sumXY += i * y;
+    }
+    const den = n * sumXX - sumX * sumX;
+    const slope = den === 0 ? 0 : (n * sumXY - sumX * sumY) / den;
+    const mean = n ? sumY / n : 0;
+    const intercept = n ? (sumY - slope * sumX) / n : 0;
+    let ssTot = 0;
+    let ssRes = 0;
+    for (let i = 0; i < n; i++) {
+      const y = Number(values[i]);
+      const fit = intercept + slope * i;
+      ssTot += (y - mean) * (y - mean);
+      ssRes += (y - fit) * (y - fit);
+    }
+    const r2 = ssTot <= 1e-12 ? 1 : Math.max(0, Math.min(1, 1 - ssRes / ssTot));
+    return { slope: slope, intercept: intercept, mean: mean, r2: r2 };
+  }
+  function strengthOf(r2) {
+    if (r2 >= 0.5) return '明显';
+    if (r2 >= 0.2) return '一般';
+    return '杂乱';
+  }
+  function sideDir(slopePct, threshold) {
+    if (slopePct >= threshold) return '上升';
+    if (slopePct <= -threshold) return '下降';
+    return '持平';
+  }
+  function volumeTrend(bars, threshold) {
+    const thr = Number.isFinite(Number(threshold)) && Number(threshold) > 0 ? Number(threshold) : 0.03;
+    const src = Array.isArray(bars) ? bars : [];
+    let excludedLive = false;
+    const used = src.slice();
+    if (used.length && used[used.length - 1].closed === false) {
+      used.pop();
+      excludedLive = true;
+    }
+    if (used.length < 3) return { ok: false, n: used.length, excludedLive: excludedLive, threshold: thr };
+    const vol = [];
+    const buy = [];
+    const sell = [];
+    for (let i = 0; i < used.length; i++) {
+      vol.push(used[i].volume > 0 ? used[i].volume : 0);
+      buy.push(used[i].buy > 0 ? used[i].buy : 0);
+      sell.push(used[i].sell > 0 ? used[i].sell : 0);
+    }
+    const fit = regress(vol);
+    const buyFit = regress(buy);
+    const sellFit = regress(sell);
+    const slopePct = fit.mean > 0 ? fit.slope / fit.mean : 0;
+    const mid = Math.floor(used.length / 2);
+    let firstSum = 0;
+    let secondSum = 0;
+    for (let i = 0; i < mid; i++) firstSum += vol[i];
+    for (let i = mid; i < used.length; i++) secondSum += vol[i];
+    const firstAvg = mid > 0 ? firstSum / mid : 0;
+    const secondAvg = (used.length - mid) > 0 ? secondSum / (used.length - mid) : 0;
+    const halfPct = firstAvg > 0 ? (secondAvg - firstAvg) / firstAvg : null;
+    let verdict = 'flat';
+    if (slopePct >= thr && secondAvg > firstAvg) verdict = 'up';
+    else if (slopePct <= -thr && secondAvg < firstAvg) verdict = 'down';
+    const open = Number(used[0].open);
+    const close = Number(used[used.length - 1].close);
+    const priceDiff = close - open;
+    const pricePct = open > 0 ? priceDiff / open : null;
+    const priceDir = !(open > 0) ? 'flat' : priceDiff > 0 ? 'up' : priceDiff < 0 ? 'down' : 'flat';
+    let combo = '';
+    let comboNote = '';
+    if (verdict === 'up' && priceDir === 'up') { combo = '价涨量增'; comboNote = '上涨有成交配合'; }
+    else if (verdict === 'down' && priceDir === 'up') { combo = '价涨量缩'; comboNote = '上涨动能减弱'; }
+    else if (verdict === 'up' && priceDir === 'down') { combo = '价跌量增'; comboNote = '下跌有成交配合'; }
+    else if (verdict === 'down' && priceDir === 'down') { combo = '价跌量缩'; comboNote = '下跌动能减弱'; }
+    else comboNote = '量能不明显';
+    const labels = { up: '放量趋势', down: '缩量趋势', flat: '不明显' };
+    return {
+      ok: true,
+      n: used.length,
+      excludedLive: excludedLive,
+      threshold: thr,
+      from: used[0].time,
+      to: used[used.length - 1].time,
+      slope: fit.slope,
+      intercept: fit.intercept,
+      slopePct: slopePct,
+      r2: fit.r2,
+      strength: strengthOf(fit.r2),
+      firstAvg: firstAvg,
+      secondAvg: secondAvg,
+      halfPct: halfPct,
+      buySlope: buyFit.slope,
+      buyDir: sideDir(buyFit.mean > 0 ? buyFit.slope / buyFit.mean : 0, thr),
+      sellSlope: sellFit.slope,
+      sellDir: sideDir(sellFit.mean > 0 ? sellFit.slope / sellFit.mean : 0, thr),
+      priceDiff: priceDiff,
+      pricePct: pricePct,
+      priceDir: priceDir,
+      combo: combo,
+      comboNote: comboNote,
+      verdict: verdict,
+      verdictLabel: labels[verdict]
+    };
+  }
   function compareBars(a, b) {
     if (!a || !b || a.time === b.time) return null;
     return {
@@ -318,6 +430,7 @@
     parseKline: parseKline, parseKlines: parseKlines, parseOiHist: parseOiHist, parseOpenInterest: parseOpenInterest,
     parsePremium: parsePremium, parseLongShort: parseLongShort, parseKlineEvent: parseKlineEvent,
     merge: merge, volumeDelta: volumeDelta, formatDelta: formatDelta, compareBars: compareBars,
+    regress: regress, volumeTrend: volumeTrend,
     classify: classify, isStrong: isStrong, divergence: divergence, analyze: analyze, sampleBars: sampleBars
   };
 });

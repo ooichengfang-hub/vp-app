@@ -119,9 +119,17 @@ a { text-decoration: none; }
 .pane.price { flex: 1.35; }
 .pane.vol { flex: .7; }
 .pane.oi { flex: 1; }
-#cmp-toggle, #cmp-clear { min-height: 28px; padding: 0 8px; border-radius: 8px; background: var(--seg); font-weight: 650; }
-#cmp-toggle[aria-pressed="true"] { background: var(--seg-on); box-shadow: inset 0 0 0 1.5px var(--beam); }
+#cmp-toggle, #trend-toggle, #cmp-clear { min-height: 32px; padding: 0 8px; border-radius: 8px; background: var(--seg); font-weight: 650; }
+#cmp-toggle[aria-pressed="true"], #trend-toggle[aria-pressed="true"] { background: var(--seg-on); box-shadow: inset 0 0 0 1.5px var(--beam); }
 .compare-on .plot { cursor: crosshair; }
+.trend-on .pane.vol .plot { cursor: crosshair; touch-action: none; }
+.trend-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.trend-h h2 { margin: 0; }
+#trend-body { white-space: pre-line; }
+#trend-verdict { font-size: 22px; }
+#trend-verdict.up { color: var(--bid); }
+#trend-verdict.down { color: var(--ask); }
+#trend-verdict.flat { color: var(--flat); }
 .pane-h { flex: none; display: flex; gap: 8px; align-items: baseline; padding: 4px 10px 0; font-size: 12px; }
 .pane-h b { font-size: 13px; }
 #readout { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -159,6 +167,16 @@ a { text-decoration: none; }
   .charts { flex: none; height: 820px; }
   .side { width: auto; border-left: 0; border-top: .5px solid var(--line); }
   .brand span { display: none; }
+  body.trend-sheet #trend-card {
+    position: fixed;
+    z-index: 30;
+    left: 8px;
+    right: 8px;
+    bottom: calc(8px + var(--safe-b));
+    max-height: 46vh;
+    overflow: auto;
+  }
+  body.trend-sheet #trend-handle { cursor: grab; touch-action: none; }
 }
 @media (min-width: 1800px) {
   .side { width: 380px; }
