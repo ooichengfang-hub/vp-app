@@ -22,6 +22,12 @@
     sample: /(?:\?|&)sample=1(?:&|$)/.test(location.search),
     compareOn: false,
     pick: [],
+    trendOn: false,
+    trendFrom: null,
+    trendTo: null,
+    trendDrag: null,
+    trendThr: 0.03,
+    trendMsg: '',
     charts: null,
     stopKline: null,
     poll: 0,
@@ -239,6 +245,7 @@
     paintTint(charts.price, bars);
     paintVol(charts.vol, bars);
     paintMarks($('oi-canvas'), charts.oi);
+    renderTrend();
   }
   function sizeCanvas(canvas) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -312,7 +319,7 @@
       if (x == null) continue;
       if (bars[i].volume > max) max = bars[i].volume;
     }
-    if (!(max > 0)) { paintMarkLines(box, chart); return; }
+    if (!(max > 0)) { paintTrend(box, chart, bars, 1); paintMarkLines(box, chart); return; }
     const bid = cssVar('--bid') || '#0f9d58';
     const ask = cssVar('--ask') || '#d7263d';
     for (let i = 0; i < bars.length; i++) {
@@ -331,7 +338,63 @@
         box.ctx.strokeRect(x - width / 2, box.h - hb - hs, width, hb + hs);
       }
     }
+    paintTrend(box, chart, bars, max);
     paintMarkLines(box, chart);
+  }
+  function barsBetween(t0, t1) {
+    const bars = state.view ? state.view.bars : [];
+    if (t0 == null || t1 == null) return [];
+    const lo = Math.min(t0, t1);
+    const hi = Math.max(t0, t1);
+    const out = [];
+    for (let i = 0; i < bars.length; i++) {
+      if (bars[i].time >= lo && bars[i].time <= hi) out.push(bars[i]);
+    }
+    return out;
+  }
+  function paintTrend(box, chart, bars, max) {
+    const span = state.trendDrag || (state.trendFrom != null ? { from: state.trendFrom, to: state.trendTo } : null);
+    if (!span || span.from == null || span.to == null) return;
+    const slice = barsBetween(span.from, span.to);
+    if (!slice.length) return;
+    const ts = chart.timeScale();
+    const spacing = ts.options().barSpacing || 8;
+    const width = Math.max(1, spacing * 0.72);
+    const xA = ts.timeToCoordinate(slice[0].time);
+    const xB = ts.timeToCoordinate(slice[slice.length - 1].time);
+    if (xA == null || xB == null) return;
+    const left = Math.min(xA, xB) - width / 2;
+    const right = Math.max(xA, xB) + width / 2;
+    box.ctx.save();
+    box.ctx.fillStyle = 'rgba(0, 113, 227, 0.16)';
+    box.ctx.fillRect(left, 0, Math.max(1, right - left), box.h);
+    const result = OI.volumeTrend(slice, state.trendThr);
+    const used = slice.slice();
+    if (used.length && used[used.length - 1].closed === false) used.pop();
+    if (result.ok && max > 0 && used.length >= 2) {
+      const rising = result.slopePct >= state.trendThr;
+      const falling = result.slopePct <= -state.trendThr;
+      box.ctx.strokeStyle = rising ? (cssVar('--bid') || '#0f9d58') : falling ? (cssVar('--ask') || '#d7263d') : (cssVar('--flat') || '#8e8e93');
+      box.ctx.lineWidth = 2;
+      box.ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < used.length; i++) {
+        const x = ts.timeToCoordinate(used[i].time);
+        if (x == null) continue;
+        const fit = result.intercept + result.slope * i;
+        const y = box.h - (fit / max) * (box.h - 6);
+        if (!started) { box.ctx.moveTo(x, y); started = true; }
+        else box.ctx.lineTo(x, y);
+      }
+      box.ctx.stroke();
+    }
+    if (result.excludedLive) {
+      box.ctx.fillStyle = cssVar('--sub') || '#6e6e73';
+      box.ctx.font = '11px -apple-system, "PingFang SC", sans-serif';
+      box.ctx.textBaseline = 'top';
+      box.ctx.fillText('未收盘已排除', Math.min(xA, xB), 4);
+    }
+    box.ctx.restore();
   }
   function applyBars(bars, resetRange) {
     const charts = ensureCharts();
@@ -378,6 +441,15 @@
     const last = view.bars.length ? view.bars[view.bars.length - 1] : null;
     $('last').textContent = last ? fmtN(last.close, 1) : '—';
     if (last && last.oiBtc != null) $('oi-now').textContent = '持仓 ' + fmtN(last.oiBtc, 0) + ' BTC';
+    if (state.trendFrom != null) {
+      const slice = barsBetween(state.trendFrom, state.trendTo);
+      const ends = slice.length >= 3 && slice[0].time === state.trendFrom && slice[slice.length - 1].time === state.trendTo;
+      if (!ends) {
+        state.trendFrom = null;
+        state.trendTo = null;
+        saveTrend();
+      }
+    }
     paintSummary();
     paintOverlays();
   }
@@ -673,19 +745,227 @@
       OI.formatDelta('价格', cmp.close.diff, cmp.close.pct, 'U')
     ].join('\n');
   }
+  const TREND_KEY = 'oi-vol-trend-v1';
+  function fmtPct(p) {
+    if (p == null || !Number.isFinite(p)) return '—';
+    return (p > 0 ? '+' : '') + (p * 100).toFixed(2) + '%';
+  }
+  function loadTrend() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(TREND_KEY) || 'null');
+      if (!raw) return;
+      const thr = Number(raw.thr);
+      if (thr >= 0.005 && thr <= 0.2) state.trendThr = thr;
+      if (raw.from != null && raw.to != null) {
+        state.trendFrom = raw.from;
+        state.trendTo = raw.to;
+      }
+    } catch (e) {}
+  }
+  function saveTrend() {
+    try {
+      localStorage.setItem(TREND_KEY, JSON.stringify({ from: state.trendFrom, to: state.trendTo, thr: state.trendThr }));
+    } catch (e) {}
+  }
+  function applyTrendScroll() {
+    if (!state.charts) return;
+    const on = state.trendOn;
+    state.charts.vol.applyOptions({
+      handleScroll: { pressedMouseMove: !on, horzTouchDrag: !on, vertTouchDrag: false },
+      handleScale: { pinch: true, mouseWheel: true }
+    });
+  }
+  function renderTrend() {
+    const verdict = $('trend-verdict');
+    const body = $('trend-body');
+    if (!verdict || !body) return;
+    const slice = barsBetween(state.trendFrom, state.trendTo);
+    const result = slice.length >= 3 ? OI.volumeTrend(slice, state.trendThr) : null;
+    state.trend = result && result.ok ? result : null;
+    const sheet = state.trendOn || !!(state.trend || state.trendMsg);
+    document.body.classList.toggle('trend-sheet', sheet);
+    if (!slice.length && !state.trendMsg) {
+      verdict.className = 'kind';
+      verdict.textContent = '—';
+      body.textContent = state.trendOn
+        ? '在成交量上按住横拖，至少 3 根。一根手指选区间，双指仍然缩放。'
+        : '打开「量趋势」，在成交量上按住横拖，至少 3 根。拖的时候不平移，双指缩放还可以用。';
+      return;
+    }
+    if (state.trendMsg && (!result || !result.ok)) {
+      verdict.className = 'kind';
+      verdict.textContent = '—';
+      body.textContent = state.trendMsg;
+      return;
+    }
+    if (!result || !result.ok) {
+      verdict.className = 'kind';
+      verdict.textContent = '—';
+      body.textContent = (result && result.excludedLive ? '未收盘已排除。' : '') + '已收盘不足 3 根，再拉长一点。';
+      return;
+    }
+    verdict.className = 'kind ' + result.verdict;
+    verdict.textContent = result.verdictLabel;
+    const lines = [
+      fmt8(result.from) + ' → ' + fmt8(result.to) + ' · ' + result.n + ' 根',
+      result.excludedLive ? '未收盘已排除' : '',
+      '斜率 ' + (result.slope > 0 ? '+' : '') + result.slope.toFixed(2) + ' BTC/根 · ' + fmtPct(result.slopePct) + '/根',
+      'R² ' + result.r2.toFixed(2) + ' · 趋势强度 ' + result.strength,
+      '前半均量 ' + fmtQty(result.firstAvg) + ' · 后半 ' + fmtQty(result.secondAvg) + ' · ' + fmtPct(result.halfPct),
+      '主动买量趋势 ' + result.buyDir + ' · 主动卖量趋势 ' + result.sellDir,
+      '价格 ' + (result.priceDiff > 0 ? '+' : '') + fmtN(result.priceDiff, 1) + ' U · ' + fmtPct(result.pricePct),
+      result.combo ? result.combo + ' · ' + result.comboNote : result.comboNote
+    ];
+    body.textContent = lines.filter(Boolean).join('\n');
+  }
+  function clearTrend() {
+    state.trendFrom = null;
+    state.trendTo = null;
+    state.trendDrag = null;
+    state.trendMsg = '';
+    state.trend = null;
+    saveTrend();
+    renderTrend();
+    paintOverlays();
+  }
+  function setCompare(on) {
+    state.compareOn = !!on;
+    $('cmp-toggle').setAttribute('aria-pressed', String(state.compareOn));
+    document.body.classList.toggle('compare-on', state.compareOn);
+    if (state.compareOn && state.trendOn) setTrend(false);
+    renderCompare();
+  }
+  function setTrend(on) {
+    state.trendOn = !!on;
+    $('trend-toggle').setAttribute('aria-pressed', String(state.trendOn));
+    document.body.classList.toggle('trend-on', state.trendOn);
+    applyTrendScroll();
+    if (state.trendOn && state.compareOn) {
+      state.compareOn = false;
+      $('cmp-toggle').setAttribute('aria-pressed', 'false');
+      document.body.classList.remove('compare-on');
+      renderCompare();
+    }
+    renderTrend();
+    paintOverlays();
+  }
+  function timeAtVol(x) {
+    if (!state.charts) return null;
+    const ts = state.charts.vol.timeScale();
+    let time = null;
+    try { time = ts.coordinateToTime(x); } catch (e) { time = null; }
+    if (typeof time === 'number') return time;
+    let logical = null;
+    try { logical = ts.coordinateToLogical(x); } catch (e2) { logical = null; }
+    const bars = state.view ? state.view.bars : [];
+    if (logical == null || !bars.length) return null;
+    const i = Math.max(0, Math.min(bars.length - 1, Math.round(logical)));
+    return bars[i].time;
+  }
+  function bindTrend() {
+    loadTrend();
+    const input = $('trend-thr');
+    if (input) {
+      input.value = String(Math.round(state.trendThr * 1000) / 10);
+      input.addEventListener('change', function () {
+        const v = Number(input.value);
+        const pct = Math.max(0.5, Math.min(20, Number.isFinite(v) ? v : 3));
+        input.value = String(pct);
+        state.trendThr = pct / 100;
+        saveTrend();
+        renderTrend();
+        paintOverlays();
+      });
+    }
+    $('trend-toggle').addEventListener('click', function () { setTrend(!state.trendOn); });
+    const plot = document.querySelector('.pane.vol .plot');
+    const pointers = new Set();
+    let drag = null;
+    plot.addEventListener('pointerdown', function (e) {
+      pointers.add(e.pointerId);
+      if (!state.trendOn || pointers.size > 1 || (e.button != null && e.button !== 0)) {
+        drag = null;
+        state.trendDrag = null;
+        return;
+      }
+      const rect = plot.getBoundingClientRect();
+      if (e.clientX > rect.right - 96) return;
+      const time = timeAtVol(e.clientX - rect.left);
+      if (time == null) return;
+      drag = { id: e.pointerId, time: time };
+      state.trendDrag = { from: time, to: time };
+      state.trendMsg = '';
+      try { plot.setPointerCapture(e.pointerId); } catch (err) {}
+      paintOverlays();
+    });
+    plot.addEventListener('pointermove', function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      const rect = plot.getBoundingClientRect();
+      const time = timeAtVol(Math.min(rect.right - 97, Math.max(rect.left, e.clientX)) - rect.left);
+      if (time == null) return;
+      state.trendDrag = { from: drag.time, to: time };
+      paintOverlays();
+    });
+    function endDrag(e) {
+      pointers.delete(e.pointerId);
+      if (!drag || e.pointerId !== drag.id) return;
+      const span = state.trendDrag;
+      drag = null;
+      state.trendDrag = null;
+      if (!span) return;
+      const slice = barsBetween(span.from, span.to);
+      if (slice.length < 3) {
+        state.trendMsg = '至少拖过 3 根。';
+        renderTrend();
+        paintOverlays();
+        return;
+      }
+      state.trendFrom = slice[0].time;
+      state.trendTo = slice[slice.length - 1].time;
+      state.trendMsg = '';
+      saveTrend();
+      renderTrend();
+      paintOverlays();
+    }
+    plot.addEventListener('pointerup', endDrag);
+    plot.addEventListener('pointercancel', endDrag);
+    const handle = $('trend-handle');
+    let cardDrag = null;
+    handle.addEventListener('pointerdown', function (e) {
+      if (window.innerWidth > 900 || e.target.closest('input, button')) return;
+      const card = $('trend-card');
+      const rect = card.getBoundingClientRect();
+      cardDrag = { id: e.pointerId, dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+      card.style.width = rect.width + 'px';
+      card.style.left = rect.left + 'px';
+      card.style.top = rect.top + 'px';
+      card.style.right = 'auto';
+      card.style.bottom = 'auto';
+      try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    handle.addEventListener('pointermove', function (e) {
+      if (!cardDrag || e.pointerId !== cardDrag.id) return;
+      const card = $('trend-card');
+      const maxL = Math.max(8, window.innerWidth - card.offsetWidth - 8);
+      const maxT = Math.max(8, window.innerHeight - card.offsetHeight - 8);
+      const left = Math.min(maxL, Math.max(8, e.clientX - cardDrag.dx));
+      const top = Math.min(maxT, Math.max(8, e.clientY - cardDrag.dy));
+      card.style.left = left + 'px';
+      card.style.top = top + 'px';
+    });
+    handle.addEventListener('pointerup', function (e) {
+      if (cardDrag && e.pointerId === cardDrag.id) cardDrag = null;
+    });
+  }
   function bindCompare() {
     const toggle = $('cmp-toggle');
-    toggle.addEventListener('click', function () {
-      state.compareOn = !state.compareOn;
-      toggle.setAttribute('aria-pressed', String(state.compareOn));
-      document.body.classList.toggle('compare-on', state.compareOn);
-      renderCompare();
-    });
-    $('cmp-clear').addEventListener('click', clearPick);
+    toggle.addEventListener('click', function () { setCompare(!state.compareOn); });
+    $('cmp-clear').addEventListener('click', function () { clearPick(); clearTrend(); });
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
       if (/INPUT|TEXTAREA|SELECT/.test((e.target && e.target.tagName) || '')) return;
       clearPick();
+      clearTrend();
     });
     const host = $('price');
     let down = null;
@@ -741,6 +1021,7 @@
       if (state.bars.length) applyBars(state.bars, false);
     });
     $('retry').addEventListener('click', load);
+    bindTrend();
     bindCompare();
     window.addEventListener('resize', paintOverlays);
   }
@@ -758,7 +1039,10 @@
       counts: state.view ? state.view.counts : null,
       oi: state.oiNow,
       pick: state.pick.slice(),
-      compare: document.getElementById('cmp-body') ? document.getElementById('cmp-body').textContent : ''
+      compare: document.getElementById('cmp-body') ? document.getElementById('cmp-body').textContent : '',
+      trendOn: state.trendOn,
+      trend: document.getElementById('trend-body') ? document.getElementById('trend-body').textContent : '',
+      verdict: document.getElementById('trend-verdict') ? document.getElementById('trend-verdict').textContent : ''
     };
   };
 })();

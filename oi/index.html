@@ -25,6 +25,7 @@
     </label>
     <div class="seg" id="tails" role="group" aria-label="统计根数"></div>
     <button type="button" id="cmp-toggle" aria-pressed="false">对比两根</button>
+    <button type="button" id="trend-toggle" aria-pressed="false">量趋势</button>
     <button type="button" id="cmp-clear">清除</button>
     <span id="conn" class="pill" data-mode="wait">K线 · 未连接</span>
   </header>
@@ -66,6 +67,17 @@
       </section>
     </main>
     <aside class="side" aria-label="解读">
+      <section class="card" id="trend-card">
+        <div class="trend-h" id="trend-handle">
+          <h2>量趋势</h2>
+          <label class="flat">阈值
+            <input id="trend-thr" type="number" min="0.5" max="20" step="0.5" value="3" inputmode="decimal" aria-label="每根相对均量的斜率达到这个百分比才算趋势">
+            <span>%/根</span>
+          </label>
+        </div>
+        <p id="trend-verdict" class="kind">—</p>
+        <p id="trend-body" class="detail">打开「量趋势」，在成交量上按住横拖，至少 3 根。拖的时候不平移，双指缩放还可以用。</p>
+      </section>
       <section class="card" id="cmp-card">
         <h2>A 到 B</h2>
         <p id="cmp-body" class="detail">打开「对比两根」，点一根作为 A，再点另一根作为 B。短点选择，拖动仍然是平移。</p>
